@@ -30,7 +30,8 @@ namespace UEMeta {
         // Anonymous global unions produce variables marked with is_anon_union_value.
         using IntermediateRepresentation = std::variant<ParserTypes::TLRecordDeclaration*, std::vector<ParserTypes::TLGlobalVariableDeclaration*>>;
 
-        explicit RecordDeclWrapper(const clang::RecordDecl* decl, const std::shared_ptr<google::protobuf::Arena>& arena) : DeclWrapper(decl, arena) {}
+        explicit RecordDeclWrapper(const clang::RecordDecl* decl, const std::shared_ptr<google::protobuf::Arena>& arena,
+                                   TemplateContext enclosing = {}) : DeclWrapper(decl, arena, std::move(enclosing)) {}
 
         /**
          * Returns one record for an ordinary or field-owned definition, or a vector of variables

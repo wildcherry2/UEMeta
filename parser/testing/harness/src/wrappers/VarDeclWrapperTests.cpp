@@ -439,7 +439,7 @@ namespace {
         expectVersioned(count.value(), "3");
         auto expected =
             builtinVariable("::value", "const T", 0, ParserTypes::VAR_STORAGE_CLASS_UNSPECIFIED, ParserTypes::CONSTANT_EVALUATION_CONSTEXPR, "Count");
-        *expected.mutable_metadata()         = metadata("::value", variableId("::valueconst T<typename,int>"), 0);
+        *expected.mutable_metadata()         = metadata("::value", variableId("::valueconst @0<typename,int>"), 0);
         *expected.mutable_template_details() = proto<ParserTypes::TemplateDetails>(R"pb(
             specialization_kind: TEMPLATE_SPECIALIZATION_NONE
             parameters {
@@ -520,7 +520,7 @@ namespace {
         primary_id.putProtoHash(partial_details.mutable_primary_template_decl_id()->mutable_decl_id());
         auto expected_partial                        = builtinVariable("::selected", "const int", 1, ParserTypes::VAR_STORAGE_CLASS_UNSPECIFIED,
                                                                        ParserTypes::CONSTANT_EVALUATION_CONSTEXPR, "1");
-        *expected_partial.mutable_metadata()         = metadata("::selected", variableId("::selectedconst int<typename><typename,2>"), 1);
+        *expected_partial.mutable_metadata()         = metadata("::selected", variableId("::selectedconst int<typename><@0 *,2>"), 1);
         *expected_partial.mutable_template_details() = partial_details;
         expectProto(*partial, expected_partial);
 

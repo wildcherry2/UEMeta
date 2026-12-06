@@ -144,7 +144,9 @@ void UEMeta::EnumDeclWrapper::serializeAsFields(ParserTypes::AccessSpecifier acc
 // sensitive
 UEMeta::Hash UEMeta::EnumDeclWrapper::computeDeclId(std::string_view fqn) const {
     boost::hash2::xxh3_128 hasher;
-    boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, fqn);
+    const std::string hash_fqn = template_hash.hasTemplateParameters() ? template_hash.getTypeHash(getASTContext().getCanonicalTagType(decl))
+                                                                      : std::string(fqn);
+    boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, hash_fqn);
     return Hash{hasher};
 }
 

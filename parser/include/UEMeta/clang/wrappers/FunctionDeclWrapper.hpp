@@ -14,10 +14,11 @@ namespace UEMeta {
     template <std::derived_from<clang::FunctionDecl> T = clang::FunctionDecl>
     class FunctionDeclWrapper : public DeclWrapper<T> {
     public:
-        FunctionDeclWrapper(const T* decl, const std::shared_ptr<google::protobuf::Arena>& arena) : DeclWrapper<T>(decl, arena) {}
-
         using Super = DeclWrapper<T>;
         using IntermediateRepresentation = ParserTypes::TLFreeFunctionDeclaration*;
+
+        FunctionDeclWrapper(const T* decl, const std::shared_ptr<google::protobuf::Arena>& arena,
+                            TemplateContext enclosing = {}) : Super(decl, arena, std::move(enclosing)) {}
 
         [[nodiscard]] ParserTypes::TLFreeFunctionDeclaration* toIntermediateRepresentation() const {
             const auto        out_msg = google::protobuf::Arena::Create<ParserTypes::TLFreeFunctionDeclaration>(Super::arena.get());
@@ -117,22 +118,25 @@ namespace UEMeta {
         }
 
         // Keep name and identity construction available to the member-function wrapper.
-        [[nodiscard]] std::string computeFQN() const {
+        [[nodiscard]] std::string computeFQN(bool for_hash = false) const {
             std::string              out;
             llvm::raw_string_ostream os{out};
-            putContextFQN(os, Super::decl);
-            os << computeName();
+            if (for_hash)
+                Super::template_hash.printContext(os, Super::decl);
+            else
+                putContextFQN(os, Super::decl);
+            os << computeName(for_hash);
             return out;
         }
 
         // Conversion operators need a fully qualified target type in their name.
-        [[nodiscard]] std::string computeName() const {
+        [[nodiscard]] std::string computeName(bool for_hash = false) const {
             std::string              out;
             llvm::raw_string_ostream os{out};
             if (const auto* conversion = llvm::dyn_cast<clang::CXXConversionDecl>(Super::decl)) {
-                os << "operator "
-                   << clang::TypeName::getFullyQualifiedName(conversion->getConversionType().getCanonicalType(), Super::getASTContext(),
-                                                             Super::getTypePrintingPolicy(conversion->getConversionType()), true);
+                const clang::QualType type = conversion->getConversionType().getCanonicalType();
+                os << "operator " << (for_hash ? Super::template_hash.getTypeHash(type) :
+                    clang::TypeName::getFullyQualifiedName(type, Super::getASTContext(), Super::getTypePrintingPolicy(conversion->getConversionType()), true));
             }
             else {
                 Super::decl->printName(os, Super::getASTContext().getPrintingPolicy());
@@ -143,7 +147,8 @@ namespace UEMeta {
 
         [[nodiscard]] Hash computeDeclIdWithTemplateDetails(std::string_view fqn, ParserTypes::FunctionCommon* p_msg) const {
             boost::hash2::xxh3_128 hasher;
-            boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, fqn);
+            const std::string hash_fqn = Super::template_hash.hasTemplateParameters() ? computeFQN(true) : std::string(fqn);
+            boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, hash_fqn);
 
             hasher.update("(", 1);
             bool first_parameter = true;
@@ -151,8 +156,7 @@ namespace UEMeta {
                 if (!first_parameter)
                     hasher.update(",", 1);
                 first_parameter = false;
-                const std::string parameter_type = clang::TypeName::getFullyQualifiedName(parameter->getType(), Super::getASTContext(),
-                                                                                          Super::getTypePrintingPolicy(parameter->getType()), true);
+                const std::string parameter_type = Super::template_hash.getTypeHash(parameter->getType());
                 hasher.update(parameter_type.data(), parameter_type.size());
             }
             hasher.update(")", 1);
@@ -204,8 +208,8 @@ namespace UEMeta {
     // Member functions share function serialization but belong to their record's arena.
     class MethodDeclWrapper final : public FunctionDeclWrapper<clang::CXXMethodDecl> {
     public:
-        explicit MethodDeclWrapper(const clang::CXXMethodDecl* decl, const std::shared_ptr<google::protobuf::Arena>& arena) :
-            FunctionDeclWrapper(decl, arena) {}
+        explicit MethodDeclWrapper(const clang::CXXMethodDecl* decl, const std::shared_ptr<google::protobuf::Arena>& arena,
+                                   TemplateContext enclosing = {}) : FunctionDeclWrapper(decl, arena, std::move(enclosing)) {}
 
         // The record supplies layout availability; dependent records have no vtable offsets.
         [[nodiscard]] ParserTypes::MemberFunction* serialize(bool has_known_layout, const Hash& owner_id) const;

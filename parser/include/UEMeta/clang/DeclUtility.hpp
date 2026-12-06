@@ -1,8 +1,11 @@
 #pragma once
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -13,8 +16,17 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/Basic/Specifiers.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
+
+namespace clang {
+    class ConceptReference;
+    class TemplateArgument;
+    class TemplateParameterList;
+}
 
 namespace UEMeta {
     template <typename T>
@@ -52,6 +64,64 @@ namespace UEMeta {
     void     resetDeclOccurrences();
 
     void putContextFQN(llvm::raw_string_ostream& out_stream, const clang::Decl* for_decl);
+    [[nodiscard]] clang::PrintingPolicy getPrintingPolicyForDependence(const clang::ASTContext& context, bool is_dependent);
+
+    /// Share parameter spellings while carrying the active scope's numbering into a nested wrapper.
+    class TemplateContext {
+    public:
+        using Spellings = std::unordered_map<const clang::Decl*, std::string>;
+        [[nodiscard]] const Spellings& getSpellings() const { return *spellings; }
+
+    private:
+        friend class TemplateHashPrinter;
+        std::shared_ptr<Spellings> spellings = std::make_shared<Spellings>();
+        //   template<class T> struct Box {};
+        //   template<class T> struct Box<T*> {};
+        // The stored T* argument has a canonical pointee with getDecl() == nullptr,
+        // depth 0, and index 0. The list at depth 0 supplies T's Decl* via getParam(0).
+        // Looking up that pointer in spellings gives @0, so the hash fragment is @0 *.
+        llvm::SmallDenseMap<unsigned, const clang::TemplateParameterList*, 4> parameter_lists;
+        std::size_t next_ordinal = 0;
+    };
+
+    /// Render declaration hash fragments from Clang AST nodes using shared template parameter ordinals.
+    class TemplateHashPrinter {
+    public:
+        /// Register this declaration's parameters on entry, continuing the supplied context's numbering.
+        explicit TemplateHashPrinter(const clang::Decl* decl, TemplateContext enclosing = {});
+
+        [[nodiscard]] const TemplateContext& getTemplateContext() const { return template_context; }
+        [[nodiscard]] bool hasTemplateParameters() const { return template_context.next_ordinal != 0; }
+        [[nodiscard]] std::string getTypeHash(clang::QualType type) const;
+
+        /// Render the enclosing scope, including template arguments in dependent owner types.
+        void printContext(llvm::raw_ostream& os, const clang::Decl* named_decl) const;
+        void printArgument(llvm::raw_ostream& os, const clang::TemplateArgument& argument) const;
+        void printConcept(llvm::raw_ostream& os, const clang::ConceptReference& concept_ref) const;
+        void printExpression(llvm::raw_ostream& os, const clang::Expr* expression) const;
+
+        /// Make a template template parameter's own parameters visible while visiting its parameter list.
+        /// \code{.cpp}
+        /// template<template<class U, U N> class C>
+        /// using Example = C<int, 0>;
+        /// \endcode
+        /// U is visible in U N and its scope ends with C's inner template head.
+        /// C belongs to the enclosing parameter list and is visible in the alias.
+        void withParameterScope(const clang::TemplateParameterList* params, llvm::function_ref<void()> visit) const;
+
+    private:
+        [[nodiscard]] clang::ASTContext& getASTContext() const { return decl->getASTContext(); }
+        void registerTemplateParameters(const clang::TemplateParameterList* params) const;
+        [[nodiscard]] std::string_view templateSpelling(const clang::Decl* param) const;
+        bool printTemplateParameter(llvm::raw_ostream& os, const clang::Decl* param, unsigned depth, unsigned index) const;
+        void printQualifier(llvm::raw_ostream& os, clang::NestedNameSpecifier qualifier) const;
+        void printTemplateName(llvm::raw_ostream& os, clang::TemplateName name) const;
+        void printArguments(llvm::raw_ostream& os, llvm::ArrayRef<clang::TemplateArgument> args) const;
+        void printType(llvm::raw_ostream& os, clang::QualType type, bool nested = false) const;
+
+        const clang::Decl* decl;
+        mutable TemplateContext template_context;
+    };
 
     struct Hash {
         uint64_t a;

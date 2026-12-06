@@ -21,9 +21,12 @@ namespace UEMeta {
     class DeclWrapper {
     public:
         using WrappedDeclType = T;
+        [[nodiscard]] const TemplateContext& getTemplateContext() const { return template_hash.getTemplateContext(); }
     protected:
         // ReSharper disable once CppNonExplicitConvertingConstructor
-        DeclWrapper(const T* decl, const std::shared_ptr<google::protobuf::Arena>& arena) : decl(decl), arena(arena) {}
+        DeclWrapper(const T* decl, const std::shared_ptr<google::protobuf::Arena>& arena,
+                    TemplateContext enclosing = {}) :
+            decl(decl), arena(arena), template_hash(decl, std::move(enclosing)) {}
 
         void putMetadata(ParserTypes::DeclarationMetadata* metadata, const bool has_identity, std::string_view fqn = "",
                          const Hash&                       decl_id                                                 = {}) const {
@@ -54,19 +57,14 @@ namespace UEMeta {
         }
 
         [[nodiscard]] clang::PrintingPolicy getPrintingPolicyForDependence(bool is_dependent) const {
-            auto policy = getASTContext().getPrintingPolicy();
-            // Dependent references in types AND expressions can recurse through their
-            // owning specialization: N -> Box<T[N]>::N -> Box<T[N]>::... . TypeName
-            // still supplies type scopes; concrete printing and hash fragments are unchanged.
-            if (is_dependent)
-                policy.FullyQualifiedName = false;
-            return policy;
+            return UEMeta::getPrintingPolicyForDependence(getASTContext(), is_dependent);
         }
 
         [[nodiscard]] clang::PrintingPolicy getTypePrintingPolicy(clang::QualType type) const {
             return getPrintingPolicyForDependence(type->isInstantiationDependentType());
         }
 
+        /// Serialize template metadata and append its identity fragments in declaration order.
         void putTemplateDetails(
             const clang::TemplateParameterList* declared_params, ParserTypes::TemplateDetails* p_msg, boost::hash2::xxh3_128& hasher,
             const clang::TemplateArgumentList* specialization_args = nullptr, const DeclDb::QueryResult& primary_template_id = {false}) const {
@@ -97,18 +95,19 @@ namespace UEMeta {
             const auto put_constraint = [this, &append_hash](const clang::ConceptReference* constraint, ParserTypes::TemplateParameter* p_param) {
                 if (!constraint)
                     return;
-                std::string              out;
-                llvm::raw_string_ostream os{out};
-                // Print the written concept-id, without the implicit constrained type argument.
+                std::string signature;
+                llvm::raw_string_ostream os{signature};
                 constraint->print(os, getPrintingPolicyForDependence(true));
                 // Constrained auto can carry an empty argument list even when no <> was written.
                 if (const auto* args = constraint->getTemplateArgsAsWritten();
-                    args && args->arguments().empty() && args->getLAngleLoc().isInvalid() && out.ends_with("<>")) {
-                    out.resize(out.size() - 2);
+                    args && args->arguments().empty() && args->getLAngleLoc().isInvalid() && signature.ends_with("<>")) {
+                    signature.resize(signature.size() - 2);
                 }
-                p_param->set_constraint(out);
+                p_param->set_constraint(signature);
+                signature.clear();
+                template_hash.printConcept(os, *constraint);
                 append_hash(std::string_view{" constraint("});
-                append_hash(out);
+                append_hash(signature);
                 append_hash(std::string_view{")"});
             };
 
@@ -170,7 +169,7 @@ namespace UEMeta {
                             }
                         }
                     }
-                    else if (const auto* template_param = llvm::dyn_cast<clang::TemplateTemplateParmDecl>(param)) { //todo recurse
+                    else if (const auto* template_param = llvm::dyn_cast<clang::TemplateTemplateParmDecl>(param)) {
                         p_param->set_kind(template_param->wasDeclaredWithTypename()
                                               ? ParserTypes::TEMPLATE_PARAMETER_KIND_TYPENAME_TEMPLATE
                                               : ParserTypes::TEMPLATE_PARAMETER_KIND_CLASS_TEMPLATE);
@@ -183,7 +182,8 @@ namespace UEMeta {
                         if (template_param->hasDefaultArgument()) {
                             putDefaultType(template_param->getDefaultArgument().getArgument(), p_param->mutable_default_type());
                         }
-                        self(template_param->getTemplateParameters(), p_param);
+                        const auto* nested_params = template_param->getTemplateParameters();
+                        template_hash.withParameterScope(nested_params, [&] { self(nested_params, p_param); });
                     }
                 }
                 append_hash(std::string_view{">"});
@@ -193,18 +193,18 @@ namespace UEMeta {
                 put_params(declared_params, p_msg);
             }
 
-            // handle specializations
             if (specialization_args) {
-                const auto print_argument = [this](const clang::TemplateArgument& argument) {
+                const auto print_argument = [this](const clang::TemplateArgument& argument, bool for_hash = false) {
                     std::string              out;
                     llvm::raw_string_ostream os{out};
-                    argument.print(getPrintingPolicyForDependence(argument.isInstantiationDependent()), os, true);
+                    if (for_hash)
+                        template_hash.printArgument(os, argument);
+                    else
+                        argument.print(getPrintingPolicyForDependence(argument.isInstantiationDependent()), os, true);
                     return out;
                 };
 
-                const auto get_carried_generic = [](const clang::TemplateArgument& argument) -> const clang::NamedDecl* {
-                    const clang::TemplateArgument pattern = argument.isPackExpansion() ? argument.getPackExpansionPattern() : argument;
-
+                const auto get_carried_generic = [](const clang::TemplateArgument& pattern) -> const clang::NamedDecl* {
                     switch (pattern.getKind()) {
                         case clang::TemplateArgument::Type: {
                             const clang::QualType type = pattern.getAsType();
@@ -229,32 +229,15 @@ namespace UEMeta {
                     }
                 };
 
-                const auto classify_specialization_argument = [&get_carried_generic](const clang::TemplateArgument& argument)
-                    -> ParserTypes::TemplateParameterKind {
-                    if (get_carried_generic(argument))
-                        return ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_GENERIC;
-                    if (argument.getKind() == clang::TemplateArgument::Type) {
-                        return argument.isDependent() ? ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_GENERIC
-                                                      : ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_TYPE;
-                    }
-                    if (argument.getKind() == clang::TemplateArgument::Template || argument.getKind() == clang::TemplateArgument::TemplateExpansion) {
-                        return argument.isDependent() ? ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_GENERIC
-                                                      : ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_TEMPLATE;
-                    }
-                    return ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_VALUE;
-                };
-
                 bool first_argument = true;
-                const auto put_specialization_argument = [&append_hash, &first_argument, &classify_specialization_argument, &get_carried_generic,
-                        &print_argument, &put_generic_type_ref, &hasher,
-                        this](this auto self, const clang::TemplateArgument& argument, auto add_parameter) -> void {
+                const auto put_specialization_argument = [&](this auto self, const clang::TemplateArgument& argument) -> void {
                     if (argument.getKind() == clang::TemplateArgument::Null) {
                         throw DeclException(decl, "Encountered a null template specialization argument!");
                     }
 
                     if (argument.getKind() == clang::TemplateArgument::Pack) {
                         for (const clang::TemplateArgument& pack_element : argument.pack_elements()) {
-                            self(pack_element, add_parameter);
+                            self(pack_element);
                         }
                         return;
                     }
@@ -263,118 +246,82 @@ namespace UEMeta {
                     if (!first_argument)
                         append_hash(std::string_view{","});
                     first_argument = false;
-                    ParserTypes::TemplateParameter*          p_param       = add_parameter();
-                    const ParserTypes::TemplateParameterKind argument_kind = classify_specialization_argument(argument);
-                    p_param->set_kind(argument_kind);
-                    if (argument_kind == ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_GENERIC) {
-                        const clang::NamedDecl* generic = get_carried_generic(argument);
-                        if (!generic && argument.getKind() != clang::TemplateArgument::Type &&
-                            argument.getKind() != clang::TemplateArgument::Template &&
-                            argument.getKind() != clang::TemplateArgument::TemplateExpansion) {
-                            throw DeclException(decl, "Failed to resolve a carried-over generic argument!");
-                        }
+                    auto* p_param = p_msg->add_specialized_parameters();
+                    const bool is_parameter_pack = argument.isPackExpansion();
+                    if (is_parameter_pack)
+                        p_param->set_is_parameter_pack(true);
+                    const auto pattern = is_parameter_pack ? argument.getPackExpansionPattern() : argument;
+                    const auto* generic = get_carried_generic(pattern);
+                    const bool is_type = argument.getKind() == clang::TemplateArgument::Type;
+                    const bool is_template = argument.getKind() == clang::TemplateArgument::Template ||
+                                             argument.getKind() == clang::TemplateArgument::TemplateExpansion;
 
-                        const bool is_parameter_pack = argument.isPackExpansion();
-                        if (is_parameter_pack) {
-                            p_param->set_is_parameter_pack(true);
-                        }
-
-                        if (argument.getKind() == clang::TemplateArgument::Type) {
-                            const clang::TemplateArgument pattern = argument.isPackExpansion() ? argument.getPackExpansionPattern() : argument;
-                            if (generic && !pattern.getAsType().hasQualifiers()) {
-                                put_generic_type_ref(generic->getNameAsString(), p_param->mutable_type());
-                            }
-                            else {
-                                const std::string generic_type_name = clang::TypeName::getFullyQualifiedName(
-                                    pattern.getAsType(), getASTContext(), getTypePrintingPolicy(pattern.getAsType()), true);
-                                put_generic_type_ref(generic_type_name, p_param->mutable_type());
-                            }
-                            append_hash(std::string_view{"typename"});
-                            if (is_parameter_pack)
-                                append_hash(std::string_view{"..."});
-                            return;
-                        }
-
-                        if (generic) {
-                            put_generic_type_ref(generic->getNameAsString(), p_param->mutable_type());
+                    if (generic || ((is_type || is_template) && argument.isDependent())) {
+                        p_param->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_GENERIC);
+                        if (is_type) {
+                            const auto type = pattern.getAsType();
+                            put_generic_type_ref(generic && !type.hasQualifiers()
+                                                     ? generic->getNameAsString()
+                                                     : clang::TypeName::getFullyQualifiedName(type, getASTContext(), getTypePrintingPolicy(type), true),
+                                                 p_param->mutable_type());
+                            append_hash(template_hash.getTypeHash(type));
                         }
                         else {
-                            const clang::TemplateArgument pattern = argument.isPackExpansion() ? argument.getPackExpansionPattern() : argument;
-                            const std::string             generic_template_name = print_argument(pattern);
-                            put_generic_type_ref(generic_template_name, p_param->mutable_type());
+                            put_generic_type_ref(generic ? generic->getNameAsString() : print_argument(pattern), p_param->mutable_type());
+                            append_hash(print_argument(pattern, true));
                         }
-                        append_hash(std::string_view{"typename"});
-                        if (is_parameter_pack)
-                            append_hash(std::string_view{"..."});
-                        return;
                     }
-
-                    if (argument_kind == ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_TYPE) {
-                        const bool is_parameter_pack = argument.isPackExpansion();
-                        if (is_parameter_pack) {
-                            p_param->set_is_parameter_pack(true);
-                        }
-                        const clang::TemplateArgument pattern = is_parameter_pack ? argument.getPackExpansionPattern() : argument;
+                    else if (is_type) {
+                        p_param->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_TYPE);
                         putType(pattern.getAsType(), p_param->mutable_type(), &hasher);
-                        if (is_parameter_pack)
-                            append_hash(std::string_view{"..."});
-                        return;
                     }
-
-                    if (argument_kind == ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_TEMPLATE) {
-                        const bool is_parameter_pack = argument.isPackExpansion();
-                        if (is_parameter_pack) {
-                            p_param->set_is_parameter_pack(true);
-                        }
+                    else if (is_template) {
+                        p_param->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_TEMPLATE);
                         putTemplateRef(argument, p_param->mutable_type(), &hasher);
-                        if (is_parameter_pack)
-                            append_hash(std::string_view{"..."});
-                        return;
-                    }
-
-                    const bool is_parameter_pack = argument.isPackExpansion();
-                    if (is_parameter_pack) {
-                        p_param->set_is_parameter_pack(true);
-                    }
-                    std::string concrete_value = print_argument(argument);
-                    setVersionedString(p_param->mutable_value(), concrete_value);
-                    if (is_parameter_pack) {
-                        append_hash(print_argument(argument.getPackExpansionPattern()));
-                        append_hash(std::string_view{"..."});
                     }
                     else {
-                        append_hash(concrete_value);
+                        p_param->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_VALUE);
+                        setVersionedString(p_param->mutable_value(), print_argument(argument));
+                        append_hash(print_argument(pattern, true));
                     }
+                    if (is_parameter_pack)
+                        append_hash(std::string_view{"..."});
                 };
 
                 append_hash(std::string_view{"<"});
                 for (const clang::TemplateArgument& argument : specialization_args->asArray()) {
-                    put_specialization_argument(argument, [p_msg] { return p_msg->add_specialized_parameters(); });
+                    put_specialization_argument(argument);
                 }
                 append_hash(std::string_view{">"});
             }
 
             const clang::Expr* head_requirement = declared_params ? declared_params->getRequiresClause() : nullptr;
             if (head_requirement || trailing_requirement) {
-                std::string              requirement;
-                llvm::raw_string_ostream os{requirement};
-                const auto print_requirement = [this, &os](const clang::Expr* expression) {
-                    expression->printPretty(os, nullptr, getPrintingPolicyForDependence(expression->isInstantiationDependent()));
+                const auto print_requirement = [&](bool for_hash) {
+                    std::string requirement;
+                    llvm::raw_string_ostream os{requirement};
+                    const auto print = [&](const clang::Expr* expression) {
+                        if (for_hash)
+                            template_hash.printExpression(os, expression);
+                        else
+                            expression->printPretty(os, nullptr, getPrintingPolicyForDependence(expression->isInstantiationDependent()));
+                    };
+                    // A function can have both clauses; preserve their conjunction and precedence.
+                    if (head_requirement && trailing_requirement) {
+                        os << '(';
+                        print(head_requirement);
+                        os << ") && (";
+                        print(trailing_requirement);
+                        os << ')';
+                    }
+                    else {
+                        print(head_requirement ? head_requirement : trailing_requirement);
+                    }
+                    return requirement;
                 };
-                // A function can have both clauses; preserve their conjunction and precedence.
-                if (head_requirement && trailing_requirement) {
-                    os << '(';
-                    print_requirement(head_requirement);
-                    os << ") && (";
-                    print_requirement(trailing_requirement);
-                    os << ')';
-                }
-                else {
-                    print_requirement(head_requirement ? head_requirement : trailing_requirement);
-                }
-                p_msg->set_requirement(requirement);
+                p_msg->set_requirement(print_requirement(false));
                 append_hash(std::string_view{" requires "});
-                append_hash(requirement);
+                append_hash(print_requirement(true));
             }
         }
 
@@ -426,6 +373,7 @@ namespace UEMeta {
 
         const T*                                 decl;
         std::shared_ptr<google::protobuf::Arena> arena;
+        TemplateHashPrinter                     template_hash;
 
     private:
         [[nodiscard]] ParserTypes::TemplateSpecializationKind getTemplateSpecializationKind() const {
@@ -510,7 +458,7 @@ namespace UEMeta {
             std::string fqn = is_dependent ? type.getAsString(policy)
                                           : clang::TypeName::getFullyQualifiedName(type, getASTContext(), policy, true);
             if (hasher) {
-                const std::string_view fragment = is_dependent ? std::string_view{"typename"} : std::string_view{fqn};
+                const std::string fragment = is_dependent ? template_hash.getTypeHash(type) : fqn;
                 hasher->update(fragment.data(), fragment.size());
             }
             // DeclDb resolves generated instantiations to the source template/specialization declaration.

@@ -17,6 +17,10 @@ absl::flat_hash_map<UEMeta::Hash, const clang::Decl*>           UEMeta::DeclDb::
 llvm::DenseMap<const clang::Decl*, llvm::SmallVector<uint64_t>> UEMeta::DeclDb::decl_to_forward_decl_occurrence_map;
 llvm::DenseSet<const clang::Decl*>                              UEMeta::DeclDb::visited_decls;
 
+namespace {
+    llvm::DenseMap<const clang::Decl*, UEMeta::TemplateContext> deferred_template_contexts;
+}
+
 static bool isDeclInFunctionOrMethod(const clang::Decl* decl);
 static bool isDeclInSystemOrStdHeader(const clang::Decl* decl);
 
@@ -43,7 +47,11 @@ concept TopLevelWrapper = std::same_as<UEMeta::EnumDeclWrapper, T>
 template <TopLevelWrapper T>
 static void serialize(const typename T::WrappedDeclType* decl) {
     const auto arena = std::make_shared<google::protobuf::Arena>();
-    auto       ir    = T(decl, arena).toIntermediateRepresentation();
+    const auto deferred = deferred_template_contexts.find(decl);
+    UEMeta::TemplateContext enclosing = deferred == deferred_template_contexts.end() ? UEMeta::TemplateContext{} : std::move(deferred->second);
+    if (deferred != deferred_template_contexts.end())
+        deferred_template_contexts.erase(deferred);
+    auto ir = T(decl, arena, std::move(enclosing)).toIntermediateRepresentation();
     if (UEMeta::Config::getConfig().getMode() == UEMeta::Config::Mode::Repl) {
         std::string out;
         T::toString(ir, out);
@@ -52,6 +60,10 @@ static void serialize(const typename T::WrappedDeclType* decl) {
     if (!UEMeta::Config::getConfig().getOutputDirectory().isEmptyPath()) {
         T::toFile(std::move(ir), arena);
     }
+}
+
+void UEMeta::DeclDb::deferTemplateContext(const clang::Decl* decl, const TemplateContext& enclosing) {
+    deferred_template_contexts.try_emplace(decl, enclosing);
 }
 
 void UEMeta::DeclDb::addDeclIdentity(const clang::Decl* decl, const Hash& hash) {
@@ -399,6 +411,7 @@ void UEMeta::DeclDb::serializeForwardDeclarations() {
 }
 
 void UEMeta::DeclDb::reset() {
+    deferred_template_contexts.clear();
     decl_to_identity_map.clear();
     decl_to_forward_decl_occurrence_map.clear();
     identity_to_decl_map.clear();

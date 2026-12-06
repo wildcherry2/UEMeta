@@ -6,6 +6,7 @@
 #include "UEMeta/clang/Exception.hpp"
 #include "UEMeta/utility/Serializer.hpp"
 #include "boost/hash2/hash_append.hpp"
+#include "clang/AST/DeclFriend.h"
 #include "clang/AST/DeclTemplate.h"
 #include "llvm/ADT/STLExtras.h"
 #include "UEMeta/clang/ReflectionDb.hpp"
@@ -79,7 +80,8 @@
 // arena even when this leaf was reached through several anonymous storage records.
 class UEMeta::RecordDeclWrapper::GlobalUnionFieldWrapper final : public DeclWrapper<clang::FieldDecl> {
 public:
-    GlobalUnionFieldWrapper(const clang::FieldDecl* field, const RecordDeclWrapper& owner) : DeclWrapper(field, owner.arena), owner(owner) {}
+    GlobalUnionFieldWrapper(const clang::FieldDecl* field, const RecordDeclWrapper& owner) :
+        DeclWrapper(field, owner.arena, owner.getTemplateContext()), owner(owner) {}
 
     [[nodiscard]] ParserTypes::TLGlobalVariableDeclaration* serialize() const {
         // Use the outer union's declared context so anonymous storage never enters the FQN.
@@ -198,7 +200,9 @@ std::string UEMeta::RecordDeclWrapper::computeFQN() const {
 UEMeta::Hash UEMeta::RecordDeclWrapper::computeDeclIdWithTemplateDetails(std::string_view fqn, ParserTypes::TLRecordDeclaration* p_msg) const {
     // Record identity combines the FQN with the same template fragments used by the other wrappers.
     boost::hash2::xxh3_128 hasher;
-    boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, fqn);
+    const std::string hash_fqn = template_hash.hasTemplateParameters() ? template_hash.getTypeHash(getASTContext().getCanonicalTagType(decl))
+                                                                      : std::string(fqn);
+    boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, hash_fqn);
     const auto* cxx = llvm::dyn_cast<clang::CXXRecordDecl>(decl);
     if (!cxx)
         return Hash{hasher};
@@ -324,6 +328,15 @@ void UEMeta::RecordDeclWrapper::handleMembers(const clang::RecordDecl* record, P
             if (!llvm::isa<clang::ClassTemplateDecl, clang::FunctionTemplateDecl, clang::VarTemplateDecl>(member_template)) {
                 continue;
             }
+            if (const auto* class_template = llvm::dyn_cast<clang::ClassTemplateDecl>(member_template);
+                class_template && template_hash.hasTemplateParameters()) {
+                llvm::SmallVector<clang::ClassTemplatePartialSpecializationDecl*> partials;
+                class_template->getPartialSpecializations(partials);
+                for (auto* partial : partials) {
+                    if (auto* definition = partial->getDefinition(); definition && definition->getLexicalDeclContext() != record)
+                        DeclDb::deferTemplateContext(definition, getTemplateContext());
+                }
+            }
             member = member_template->getTemplatedDecl();
         }
 
@@ -351,6 +364,15 @@ void UEMeta::RecordDeclWrapper::handleMembers(const clang::RecordDecl* record, P
         }
         else if (auto* enumeration = llvm::dyn_cast<clang::EnumDecl>(member)) {
             handleEnum(enumeration, p_msg, inherited_access);
+        }
+        else if (const auto* friendship = llvm::dyn_cast<clang::FriendDecl>(member); friendship && template_hash.hasTemplateParameters()) {
+            const auto* friend_decl = friendship->getFriendDecl();
+            if (const auto* function_template = llvm::dyn_cast_or_null<clang::FunctionTemplateDecl>(friend_decl))
+                friend_decl = function_template->getTemplatedDecl();
+            if (const auto* function = llvm::dyn_cast_or_null<clang::FunctionDecl>(friend_decl);
+                function && function->getLexicalDeclContext() == record) {
+                DeclDb::deferTemplateContext(function, getTemplateContext());
+            }
         }
         // Aliases, using declarations, access labels and friends do not introduce owned members here.
     }
@@ -416,7 +438,8 @@ void UEMeta::RecordDeclWrapper::handleStaticField(clang::VarDecl* field, ParserT
 void UEMeta::RecordDeclWrapper::handleMethod(clang::CXXMethodDecl* method, ParserTypes::TLRecordDeclaration* p_msg,
                                              const clang::ASTRecordLayout* layout) const {
     // Member functions share the record arena and are not candidates for free-function output.
-    p_msg->mutable_methods()->AddAllocated(MethodDeclWrapper(method, arena).serialize(layout != nullptr, Hash{p_msg->metadata().decl_id()}));
+    p_msg->mutable_methods()->AddAllocated(MethodDeclWrapper(method, arena, getTemplateContext())
+                                               .serialize(layout != nullptr, Hash{p_msg->metadata().decl_id()}));
 }
 
 void UEMeta::RecordDeclWrapper::handleBase(const clang::CXXBaseSpecifier& base, ParserTypes::BaseSpecifier* p_msg,
@@ -449,6 +472,8 @@ bool UEMeta::RecordDeclWrapper::handleForwardDeclaration(clang::TagDecl* tag) co
         return false;
     if (auto* definition = tag->getDefinition()) {
         DeclDb::addForwardDeclaration(definition);
+        if (template_hash.hasTemplateParameters())
+            DeclDb::deferTemplateContext(definition, getTemplateContext());
     }
     return true;
 }
@@ -466,7 +491,7 @@ void UEMeta::RecordDeclWrapper::handleRecord(clang::RecordDecl* record, ParserTy
     // Named nested declarations get independent arenas and contribute only their own IDs to this record.
     // nested_hashes contains direct children, not a recursive list of all their descendants.
     const auto nested_arena = std::make_shared<google::protobuf::Arena>();
-    auto       result       = RecordDeclWrapper(record, nested_arena).toIntermediateRepresentation();
+    auto       result       = RecordDeclWrapper(record, nested_arena, getTemplateContext()).toIntermediateRepresentation();
     if (const auto* nested = std::get_if<ParserTypes::TLRecordDeclaration*>(&result)) {
         addNestedHash((*nested)->metadata(), p_msg);
     }
@@ -488,13 +513,13 @@ void UEMeta::RecordDeclWrapper::handleEnum(clang::EnumDecl* enumeration, ParserT
     if (!enumeration->hasNameForLinkage()) {
         // Semantically anonymous enumerators become static constexpr fields of the nearest owning record.
         const auto access = inherited_access != clang::AS_none ? inherited_access : enumeration->getAccess();
-        EnumDeclWrapper(enumeration, arena).serializeAsFields(getAccess(access, decl), p_msg);
+        EnumDeclWrapper(enumeration, arena, getTemplateContext()).serializeAsFields(getAccess(access, decl), p_msg);
         return;
     }
 
     // Delegate named enums to their wrapper and publish the returned identity for following members.
     const auto  nested_arena = std::make_shared<google::protobuf::Arena>();
-    auto        result       = EnumDeclWrapper(enumeration, nested_arena).toIntermediateRepresentation();
+    auto        result       = EnumDeclWrapper(enumeration, nested_arena, getTemplateContext()).toIntermediateRepresentation();
     const auto* nested       = std::get_if<ParserTypes::TLEnumDeclaration*>(&result);
     if (!nested || !(*nested)->metadata().has_decl_id()) {
         throw DeclException(decl, "A named nested enum did not produce an enum identity!");
@@ -557,7 +582,7 @@ void UEMeta::RecordDeclWrapper::putFieldType(clang::QualType type, ParserTypes::
     if (auto* tag = underlying->getAsTagDecl(); tag && !tag->hasNameForLinkage() && tag->isEmbeddedInDeclarator() && !tag->isFreeStanding()) {
         if (auto* record = llvm::dyn_cast_or_null<clang::RecordDecl>(tag->getDefinition())) {
             DeclDb::addDeclarationAsVisited(record);
-            const auto  result = RecordDeclWrapper(record, arena).toIntermediateRepresentation();
+            const auto  result = RecordDeclWrapper(record, arena, getTemplateContext()).toIntermediateRepresentation();
             const auto* nested = std::get_if<ParserTypes::TLRecordDeclaration*>(&result);
             if (!nested)
                 throw DeclException(decl, "An embedded anonymous record did not produce a record!");
@@ -566,7 +591,7 @@ void UEMeta::RecordDeclWrapper::putFieldType(clang::QualType type, ParserTypes::
         }
         if (auto* enumeration = llvm::dyn_cast_or_null<clang::EnumDecl>(tag->getDefinition())) {
             DeclDb::addDeclarationAsVisited(enumeration);
-            const auto  result = EnumDeclWrapper(enumeration, arena).toIntermediateRepresentation();
+            const auto  result = EnumDeclWrapper(enumeration, arena, getTemplateContext()).toIntermediateRepresentation();
             const auto* nested = std::get_if<ParserTypes::TLEnumDeclaration*>(&result);
             if (!nested)
                 throw DeclException(decl, "An embedded anonymous enum did not produce an enum!");

@@ -2,7 +2,12 @@
 
 #include "UEMeta/clang/Exception.hpp"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/DeclTemplate.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/ExprConcepts.h"
 #include "clang/AST/QualTypeNames.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 
 namespace {
     uint64_t next_decl_occurrence = 0;
@@ -28,10 +33,304 @@ void UEMeta::putContextFQN(llvm::raw_string_ostream& out_stream, const clang::De
         throw DeclException(for_decl, "Failed to get scope of anonymous enumerators!");
     }
     // Print TypeName's rewritten qualifiers instead of recomputing declaration scopes.
-    auto policy = context.getPrintingPolicy();
-    policy.FullyQualifiedName = false;
-    scope_nns.print(out_stream, policy);
+    scope_nns.print(out_stream, getPrintingPolicyForDependence(context, true));
 }
+
+clang::PrintingPolicy UEMeta::getPrintingPolicyForDependence(const clang::ASTContext& context, bool is_dependent) {
+    auto policy = context.getPrintingPolicy();
+    // Dependent references in types AND expressions can recurse through their
+    // owning specialization: N -> Box<T[N]>::N -> Box<T[N]>::... . TypeName
+    // still supplies type scopes; concrete printing and hash fragments are unchanged.
+    if (is_dependent)
+        policy.FullyQualifiedName = false;
+    return policy;
+}
+
+UEMeta::TemplateHashPrinter::TemplateHashPrinter(const clang::Decl* decl, TemplateContext enclosing) :
+    decl(decl), template_context(std::move(enclosing)) {
+    if (decl)
+        registerTemplateParameters(decl->getDescribedTemplateParams());
+}
+
+std::string UEMeta::TemplateHashPrinter::getTypeHash(clang::QualType type) const {
+    std::string out;
+    llvm::raw_string_ostream os{out};
+    printType(os, type);
+    return out;
+}
+
+void UEMeta::TemplateHashPrinter::printContext(llvm::raw_ostream& os, const clang::Decl* named_decl) const {
+    printQualifier(os, clang::TypeName::getFullyQualifiedDeclaredContext(getASTContext(), named_decl, true));
+}
+
+void UEMeta::TemplateHashPrinter::withParameterScope(const clang::TemplateParameterList* params, llvm::function_ref<void()> visit) const {
+    if (params->empty()) {
+        visit();
+        return;
+    }
+    const auto depth = params->getDepth();
+    auto& lists = template_context.parameter_lists;
+    const auto* saved_list = lists.lookup(depth);
+    const auto saved_ordinal = template_context.next_ordinal;
+    const llvm::scope_exit restore_scope([&] {
+        if (saved_list)
+            lists[depth] = saved_list;
+        else
+            lists.erase(depth);
+        template_context.next_ordinal = saved_ordinal;
+    });
+    registerTemplateParameters(params);
+    visit();
+}
+
+void UEMeta::TemplateHashPrinter::registerTemplateParameters(const clang::TemplateParameterList* params) const {
+    if (!params || params->empty())
+        return;
+    template_context.parameter_lists[params->getDepth()] = params;
+    auto& ordinal = template_context.next_ordinal;
+    auto& spellings = *template_context.spellings;
+    for (const auto* param : *params) {
+        if (!spellings.contains(param))
+            spellings.emplace(param, "@" + std::to_string(ordinal));
+        ++ordinal;
+    }
+}
+
+std::string_view UEMeta::TemplateHashPrinter::templateSpelling(const clang::Decl* param) const {
+    const auto& spellings = template_context.getSpellings();
+    const auto found = spellings.find(param);
+    return found != spellings.end() ? std::string_view{found->second} : std::string_view{};
+}
+
+/// Canonical Clang nodes can carry only depth and index. Resolve those through the active list.
+bool UEMeta::TemplateHashPrinter::printTemplateParameter(llvm::raw_ostream& os, const clang::Decl* param, unsigned depth, unsigned index) const {
+    auto spelling = templateSpelling(param);
+    if (spelling.empty()) {
+        if (const auto* params = template_context.parameter_lists.lookup(depth); params && index < params->size())
+            spelling = templateSpelling(params->getParam(index));
+    }
+    if (spelling.empty())
+        return false;
+    os << spelling;
+    return true;
+}
+
+/// Recurse into type scopes such as `Owner<T>::` so the qualifier also uses the hash spelling.
+void UEMeta::TemplateHashPrinter::printQualifier(llvm::raw_ostream& os, clang::NestedNameSpecifier qualifier) const {
+    if (!qualifier)
+        return;
+    if (qualifier.getKind() == clang::NestedNameSpecifier::Kind::Type && qualifier.isDependent()) {
+        printType(os, clang::QualType(qualifier.getAsType(), 0), true);
+        os << "::";
+    }
+    else {
+        qualifier.print(os, getPrintingPolicyForDependence(getASTContext(), true));
+    }
+}
+
+/// Give template template parameters their ordinal and other templates their qualified name.
+void UEMeta::TemplateHashPrinter::printTemplateName(llvm::raw_ostream& os, clang::TemplateName name) const {
+    const auto* named_template = name.getAsTemplateDecl();
+    auto policy = getPrintingPolicyForDependence(getASTContext(), true);
+    if (const auto* parameter = llvm::dyn_cast_or_null<clang::TemplateTemplateParmDecl>(named_template)) {
+        if (printTemplateParameter(os, parameter, parameter->getDepth(), parameter->getIndex()))
+            return;
+    }
+    else if (named_template) {
+        printContext(os, named_template);
+        named_template->printName(os, policy);
+        return;
+    }
+    if (const auto* dependent = name.getAsDependentTemplateName()) {
+        printQualifier(os, dependent->getQualifier());
+        if (const auto* identifier = dependent->getName().getIdentifier())
+            os << identifier->getName();
+        else
+            os << "operator " << clang::getOperatorSpelling(dependent->getName().getOperator());
+        return;
+    }
+    policy.PrintAsCanonical = true;
+    name.print(os, policy);
+}
+
+void UEMeta::TemplateHashPrinter::printArgument(llvm::raw_ostream& os, const clang::TemplateArgument& argument) const {
+    switch (argument.getKind()) {
+        case clang::TemplateArgument::Type:
+            printType(os, argument.getAsType(), true);
+            return;
+        case clang::TemplateArgument::Template:
+        case clang::TemplateArgument::TemplateExpansion:
+            if (argument.isInstantiationDependent()) {
+                printTemplateName(os, argument.getAsTemplateOrTemplatePattern());
+                if (argument.isPackExpansion())
+                    os << "...";
+                return;
+            }
+            break;
+        case clang::TemplateArgument::Expression:
+            printExpression(os, argument.getAsExpr());
+            return;
+        case clang::TemplateArgument::Pack:
+            printArguments(os, argument.pack_elements());
+            return;
+        default:
+            break;
+    }
+    argument.print(getPrintingPolicyForDependence(getASTContext(), argument.isInstantiationDependent()), os, true);
+}
+
+/// Flatten argument packs so commas delimit the individual arguments in the hash.
+void UEMeta::TemplateHashPrinter::printArguments(llvm::raw_ostream& os, llvm::ArrayRef<clang::TemplateArgument> args) const {
+    os << '<';
+    bool first = true;
+    const auto print = [&](this auto self, const clang::TemplateArgument& arg) -> void {
+        if (arg.getKind() == clang::TemplateArgument::Pack) {
+            for (const auto& element : arg.pack_elements())
+                self(element);
+            return;
+        }
+        if (!std::exchange(first, false))
+            os << ", ";
+        printArgument(os, arg);
+    };
+    for (const auto& arg : args)
+        print(arg);
+    os << '>';
+}
+
+void UEMeta::TemplateHashPrinter::printConcept(llvm::raw_ostream& os, const clang::ConceptReference& concept_ref) const {
+    // Clang supplies the implicit constrained type separately from the written arguments.
+    printQualifier(os, concept_ref.getNestedNameSpecifierLoc().getNestedNameSpecifier());
+    os << concept_ref.getConceptNameInfo().getName().getAsString();
+    if (const auto* args = concept_ref.getTemplateArgsAsWritten(); args && args->getLAngleLoc().isValid()) {
+        os << '<';
+        llvm::interleave(args->arguments(), os, [&](const auto& arg) { printArgument(os, arg.getArgument()); }, ", ");
+        os << '>';
+    }
+}
+
+void UEMeta::TemplateHashPrinter::printExpression(llvm::raw_ostream& os, const clang::Expr* expression) const {
+    // Let Clang handle expression syntax while template references are resolved from AST nodes.
+    struct Printer : clang::PrinterHelper {
+        const TemplateHashPrinter& hash_printer;
+        explicit Printer(const TemplateHashPrinter& hash_printer) : hash_printer(hash_printer) {}
+
+        bool handledStmt(clang::Stmt* stmt, llvm::raw_ostream& os) override {
+            const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(stmt);
+            if (const auto* param = llvm::dyn_cast_or_null<clang::NonTypeTemplateParmDecl>(ref ? ref->getDecl() : nullptr)) {
+                return hash_printer.printTemplateParameter(os, param, param->getDepth(), param->getIndex());
+            }
+            else if (const auto* pack = llvm::dyn_cast<clang::SizeOfPackExpr>(stmt)) {
+                if (const auto spelling = hash_printer.templateSpelling(pack->getPack()); !spelling.empty()) {
+                    os << "sizeof...(" << spelling << ')';
+                    return true;
+                }
+            }
+            else if (const auto* constraint = llvm::dyn_cast<clang::ConceptSpecializationExpr>(stmt)) {
+                hash_printer.printConcept(os, *constraint->getConceptReference());
+                return true;
+            }
+            else if (const auto* trait = llvm::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(stmt); trait && trait->isArgumentType()) {
+                os << clang::getTraitSpelling(trait->getKind()) << '(';
+                hash_printer.printType(os, trait->getArgumentType(), true);
+                os << ')';
+                return true;
+            }
+            return false;
+        }
+    } printer(*this);
+    auto policy = getPrintingPolicyForDependence(getASTContext(), expression->isInstantiationDependent());
+    policy.PrintAsCanonical = hasTemplateParameters();
+    expression->printPretty(os, &printer, policy);
+}
+
+/// Render dependent type structure and substitute parameters as their AST nodes are visited.
+/// With `nested`, Clang supplies scopes for concrete children consistently across printing policies.
+void UEMeta::TemplateHashPrinter::printType(llvm::raw_ostream& os, clang::QualType type, bool nested) const {
+    const bool dependent = type->isInstantiationDependentType();
+    auto& context = getASTContext();
+    auto policy = getPrintingPolicyForDependence(context, dependent || nested);
+    if (!dependent || !hasTemplateParameters()) {
+        os << clang::TypeName::getFullyQualifiedName(type, context, policy, true);
+        return;
+    }
+
+    const auto unqualified = type.getUnqualifiedType();
+    const auto quals = type.getQualifiers().getAsString(policy);
+    // Pointer qualifiers follow the pointer. Other qualifiers precede the type they describe.
+    if (const auto* pointer = unqualified->getAs<clang::PointerType>()) {
+        printType(os, pointer->getPointeeType(), true);
+        os << " *";
+        if (!quals.empty())
+            os << ' ' << quals;
+        return;
+    }
+    if (const auto* ref = unqualified->getAs<clang::ReferenceType>()) {
+        printType(os, ref->getPointeeType(), true);
+        os << (llvm::isa<clang::LValueReferenceType>(ref) ? " &" : " &&");
+        return;
+    }
+    if (!quals.empty())
+        os << quals << ' ';
+    if (const auto* param = unqualified->getAs<clang::TemplateTypeParmType>()) {
+        if (!printTemplateParameter(os, param->getDecl(), param->getDepth(), param->getIndex()))
+            os << unqualified.getAsString(policy);
+    }
+    else if (const auto* array = context.getAsArrayType(unqualified)) {
+        // Reach the element first, then print dimensions from outermost to innermost.
+        auto element = array->getElementType();
+        while (const auto* inner = context.getAsArrayType(element))
+            element = inner->getElementType();
+        printType(os, element, true);
+        for (auto* dimension = array; dimension; dimension = context.getAsArrayType(dimension->getElementType())) {
+            os << '[';
+            if (const auto* sized = llvm::dyn_cast<clang::DependentSizedArrayType>(dimension)) {
+                if (const auto* bound = sized->getSizeExpr())
+                    printExpression(os, bound);
+            }
+            else if (const auto* constant = llvm::dyn_cast<clang::ConstantArrayType>(dimension)) {
+                os << constant->getSize();
+            }
+            else if (const auto* variable = llvm::dyn_cast<clang::VariableArrayType>(dimension); variable && variable->getSizeExpr()) {
+                printExpression(os, variable->getSizeExpr());
+            }
+            os << ']';
+        }
+    }
+    else if (const auto* tag = unqualified->getAsTagDecl()) {
+        printContext(os, tag);
+        if (const auto* alias = tag->getTypedefNameForAnonDecl())
+            alias->printName(os, policy);
+        else
+            tag->printName(os, policy);
+        if (const auto* specialization = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(tag))
+            printArguments(os, specialization->getTemplateArgs().asArray());
+        else if (const auto* primary = tag->getDescribedTemplate())
+            printArguments(os, primary->getTemplateParameters()->getInjectedTemplateArgs(context));
+    }
+    else if (const auto* specialization = unqualified->getAs<clang::TemplateSpecializationType>()) {
+        printTemplateName(os, specialization->getTemplateName());
+        printArguments(os, specialization->template_arguments());
+    }
+    else if (const auto* pack = unqualified->getAs<clang::PackExpansionType>()) {
+        printType(os, pack->getPattern(), true);
+        os << "...";
+    }
+    else if (const auto* dependent_name = unqualified->getAs<clang::DependentNameType>()) {
+        printQualifier(os, dependent_name->getQualifier());
+        os << dependent_name->getIdentifier()->getName();
+    }
+    else if (const auto* decltype_type = unqualified->getAs<clang::DecltypeType>()) {
+        os << "decltype(";
+        printExpression(os, decltype_type->getUnderlyingExpr());
+        os << ')';
+    }
+    else {
+        policy.PrintAsCanonical = true;
+        os << unqualified.getAsString(policy);
+    }
+}
+
 
 UEMeta::Hash::Hash(boost::hash2::xxh3_128& hasher) {
     boost::hash2::digest<16> result = hasher.result();

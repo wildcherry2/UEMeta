@@ -5,7 +5,8 @@ namespace UEMeta {
     class VarDeclWrapper final : public DeclWrapper<clang::VarDecl> {
     public:
         using IntermediateRepresentation = ParserTypes::TLGlobalVariableDeclaration*;
-        explicit VarDeclWrapper(const clang::VarDecl* decl, const std::shared_ptr<google::protobuf::Arena>& arena) : DeclWrapper(decl, arena) {}
+        explicit VarDeclWrapper(const clang::VarDecl* decl, const std::shared_ptr<google::protobuf::Arena>& arena,
+                                TemplateContext enclosing = {}) : DeclWrapper(decl, arena, std::move(enclosing)) {}
 
         [[nodiscard]] ParserTypes::TLGlobalVariableDeclaration* toIntermediateRepresentation() const;
         void                                                    toFile() const;

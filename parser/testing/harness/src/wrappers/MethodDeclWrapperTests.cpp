@@ -14,7 +14,8 @@ namespace {
                 ADD_FAILURE() << "Expected a method";
                 return nullptr;
             }
-            return MethodDeclWrapper{method, arena}.serialize(known_layout, {});
+            const UEMeta::TemplateHashPrinter owner(method->getParent());
+            return MethodDeclWrapper{method, arena, owner.getTemplateContext()}.serialize(known_layout, {});
         }
 
         static ParserTypes::MemberFunction expectedMethod(std::string_view name, const UEMeta::Hash& identity, ParserTypes::FunctionCommon traits,
@@ -428,10 +429,53 @@ namespace {
         }
     }
 
+    TEST_F(MethodDeclWrapperTest, HashPrinterInheritsEnclosingParametersOnEntry) {
+        const auto methods = parse("template<class A, class B> struct Owner { template<class C> void f(B, C); };");
+        ASSERT_EQ(methods.size(), 1u);
+        const auto* method = llvm::cast<clang::CXXMethodDecl>(methods.front());
+        UEMeta::TemplateHashPrinter owner(method->getParent());
+        const auto* owner_params = method->getParent()->getDescribedTemplateParams();
+        const auto& spellings = owner.getTemplateContext().getSpellings();
+        EXPECT_EQ(spellings.at(owner_params->getParam(1)), "@1");
+
+        UEMeta::TemplateHashPrinter printer(method, owner.getTemplateContext());
+        EXPECT_EQ(&printer.getTemplateContext().getSpellings(), &spellings);
+        EXPECT_EQ(spellings.at(method->getDescribedTemplateParams()->getParam(0)), "@2");
+        const auto owner_type = method->getParamDecl(0)->getType();
+
+        EXPECT_EQ(printer.getTypeHash(owner_type.getCanonicalType()), "@1");
+        EXPECT_EQ(printer.getTypeHash(owner_type), "@1");
+        EXPECT_EQ(printer.getTypeHash(method->getParamDecl(1)->getType()), "@2");
+        const UEMeta::TemplateHashPrinter standalone(method);
+        const auto* local = method->getDescribedTemplateParams()->getParam(0);
+        EXPECT_EQ(standalone.getTemplateContext().getSpellings(), (UEMeta::TemplateContext::Spellings{{local, "@0"}}));
+    }
+
+    TEST_F(MethodDeclWrapperTest, CanonicalTemplateTypePointerIsSharedAcrossSiblingScopes) {
+        const auto functions = parse(R"cpp(
+            template<class T> struct Owner {
+                template<class A> struct Left { template<class C> void f(C); };
+                template<class A, class B> struct Right { template<class D> void g(D); };
+            };
+        )cpp");
+        ASSERT_EQ(functions.size(), 2u);
+        const auto* left = llvm::cast<clang::CXXMethodDecl>(functions[0]);
+        const auto* right = llvm::cast<clang::CXXMethodDecl>(functions[1]);
+        const auto left_type = left->getParamDecl(0)->getType().getCanonicalType();
+        const auto right_type = right->getParamDecl(0)->getType().getCanonicalType();
+        ASSERT_EQ(left_type.getTypePtr(), right_type.getTypePtr());
+
+        const UEMeta::TemplateHashPrinter owner(clang::Decl::castFromDeclContext(left->getParent()->getDeclContext()));
+        const UEMeta::TemplateHashPrinter left_owner(left->getParent(), owner.getTemplateContext());
+        const UEMeta::TemplateHashPrinter right_owner(right->getParent(), owner.getTemplateContext());
+        EXPECT_EQ(UEMeta::TemplateHashPrinter(left, left_owner.getTemplateContext()).getTypeHash(left_type), "@2");
+        EXPECT_EQ(UEMeta::TemplateHashPrinter(right, right_owner.getTemplateContext()).getTypeHash(right_type), "@3");
+    }
+
     TEST_F(MethodDeclWrapperTest, DependentVirtualMethodsPreserveTypesWithoutInventingLayout) {
         const auto functions = parse("template<class T> struct Owner { virtual T get() const = 0; };");
         ASSERT_EQ(functions.size(), 1u);
-        auto expected = expectedMethod("get", functionId("::Owner<T>::get", "() const"), methodCommon(ParserTypes::FUNCTION_KIND_MEMBER, "T"),
+        auto expected = expectedMethod("get", functionId("::Owner<@0>::get", "() const"), methodCommon(ParserTypes::FUNCTION_KIND_MEMBER, "T"),
                                        ParserTypes::ACCESS_SPECIFIER_PUBLIC, true, false, false, ParserTypes::FUNCTION_VIRTUALITY_PURE);
         expectProto(*serialize(functions[0]), expected);
     }
@@ -447,7 +491,7 @@ namespace {
                 type { type_name { versions { source_versions: "test-version" value: "T" } } is_builtin_or_template: true }
             }
         )pb");
-        const auto primary_id                      = functionId("::Owner::select", "(T)<typename>");
+        const auto primary_id                      = functionId("::Owner::select", "(@0)<typename>");
         expectProto(*serialize(functions[0]), expectedMethod("select", primary_id, primary_traits));
         expectUnregistered(functions[0]);
         // Even if a caller erroneously registers a member, no top-level reference should leak into its specialization.

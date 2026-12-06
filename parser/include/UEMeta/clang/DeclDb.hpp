@@ -62,6 +62,17 @@ namespace UEMeta {
         // Does not add for_decl to the visited decls list, nor does it require that for_decl has been encountered/serialized already.
         static void addForwardDeclaration(clang::Decl* for_decl);
 
+        // Carry the current scope to a declaration the AST visitor will serialize separately.
+        //
+        //     template<class T> struct Owner { struct Nested; };
+        //     template<class U> struct Owner<U>::Nested {};
+        //
+        // The owner saves its context under the pointer to Nested's definition so the
+        // definition hashes as ::Owner<@0>::Nested even though it spells T as U.
+        // serialize() looks up that exact pointer when it constructs the wrapper.
+        // It consumes the saved context on a hit and uses a fresh context otherwise.
+        static void deferTemplateContext(const clang::Decl* decl, const TemplateContext& enclosing);
+
         // Marks a top-level output candidate as visited, preventing duplicate serialization.
         // Wrappers use this for candidates they consume, such as nested records and enums;
         // member-only nodes do not need marking just because a wrapper encounters them.
