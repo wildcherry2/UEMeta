@@ -107,6 +107,16 @@ UEMeta::MetaTool::MetaTool() {
         adjusted.front() = cfg.prefersClang() ? "clang" : "clang-cl";
         auto out         = stripUnneededUnrealBuildArgs(adjusted);
         out.insert_range(out.end(), cfg.getAdditionalClangArgs());
+        if (!cfg.prefersClang()) {
+            // Forward the last standard choice so clang-cl also accepts GNU dialects and older standards.
+            const auto standard = std::find_if(out.rbegin(), out.rend(), [](const std::string& arg) {
+                return arg.starts_with("-std=") || arg.starts_with("/std:") || arg.starts_with("-std:") ||
+                    arg.starts_with("/clang:-std=");
+            });
+            if (standard != out.rend() && standard->starts_with("-std="))
+                standard->insert(0, "/clang:");
+            std::erase_if(out, [](const std::string& arg) { return arg.starts_with("-std="); });
+        }
         return out;
     });
     clang_tool->appendArgumentsAdjuster(getInsertArgumentAdjuster("-fparse-all-comments"));
