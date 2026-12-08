@@ -1,54 +1,62 @@
 def get_target_cs(major: int, minor: int, patch: int):
-    if (major, minor) >= (5, 1):
-        return """
+    version = (major, minor)
+    windows_rules = []
+    if (4, 22) <= version <= (5, 3):
+        windows_rules.append('WindowsPlatform.WindowsSdkVersion = WindowsPlatform.WindowsSdkVersion ?? "10.0.22621.0";')
+    if (4, 16) <= version <= (5, 0):
+        windows_rules.append('GlobalDefinitions.Add("NTDDI_WIN10_GE=0x0A000010");')
+
+    windows_settings = ""
+    if windows_rules:
+        statements = "\n".join(f"{rule}" for rule in windows_rules)
+        windows_settings = f"""
+                            if (Target.Platform == UnrealTargetPlatform.Win64)
+                            {{
+                                {statements}
+                            }}"""
+
+    if version >= (5, 1):
+        return f"""
                     using UnrealBuildTool;
 
                     public class MetadataHarnessTarget : TargetRules
-                    {
+                    {{
                         public MetadataHarnessTarget(TargetInfo Target) : base(Target)
-                        {
+                        {{
                             Type = TargetType.Game;
                             ExtraModuleNames.Add("MetadataHarness");
                             DefaultBuildSettings = BuildSettingsVersion.Latest;
-                            IncludeOrderVersion = EngineIncludeOrderVersion.Latest;
-                        }
-                    }
+                            IncludeOrderVersion = EngineIncludeOrderVersion.Latest;{windows_settings}
+                        }}
+                    }}
                 """
     elif major == 5 or (major == 4 and minor >= 24):
-        return """
+        return f"""
                     using UnrealBuildTool;
 
                     public class MetadataHarnessTarget : TargetRules
-                    {
+                    {{
                         public MetadataHarnessTarget(TargetInfo Target) : base(Target)
-                        {
+                        {{
                             Type = TargetType.Game;
                             ExtraModuleNames.Add("MetadataHarness");
-                            DefaultBuildSettings = BuildSettingsVersion.Latest;
-                            if (Target.Platform == UnrealTargetPlatform.Win64)
-                            {
-                                GlobalDefinitions.Add("NTDDI_WIN10_GE=0x0A000010");
-                            }
-                        }
-                    }
+                            DefaultBuildSettings = BuildSettingsVersion.Latest;{windows_settings}
+                        }}
+                    }}
                 """
 
     elif major == 4 and 16 <= minor <= 23:
-        return """
+        return f"""
                     using UnrealBuildTool;
     
                     public class MetadataHarnessTarget : TargetRules
-                    {
+                    {{
                         public MetadataHarnessTarget(TargetInfo Target) : base(Target)
-                        {
+                        {{
                             Type = TargetType.Game;
-                            ExtraModuleNames.Add("MetadataHarness");
-                            if (Target.Platform == UnrealTargetPlatform.Win64)
-                            {
-                                GlobalDefinitions.Add("NTDDI_WIN10_GE=0x0A000010");
-                            }
-                        }
-                    }
+                            ExtraModuleNames.Add("MetadataHarness");{windows_settings}
+                        }}
+                    }}
                 """
 
     elif major == 4 and minor < 16:

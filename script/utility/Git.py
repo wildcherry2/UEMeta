@@ -101,22 +101,22 @@ class Git:
                 # if the checked out repo doesn't belong to the url we have, clone from the url we want (which also clears the root directory first)
                 if self.remote is None:
                     logging.info(f"Repo is not the same as remote at {self.url}, clearing and cloning...")
-                    self.__clone(branch, prevent_hooks)
+                    return self.__clone(branch, prevent_hooks)
 
                 # if the checked out repo belongs to the url we have, ensure that the branch is checked out
                 else:
                     logging.info(f"Repo is the same as remote at {self.url}, checking out {branch}...")
-                    self.__checkout(branch, True, prevent_hooks, is_tag)
+                    return self.__checkout(branch, force, prevent_hooks, is_tag)
 
             # there isn't a git repo in the root directory, so clone
             else:
                 logging.info(f"Cloning {self.url} to {self.root}...")
-                self.__clone(branch, prevent_hooks)
+                return self.__clone(branch, prevent_hooks)
 
         # we're initialized, so just checkout
         else:
             logging.info(f"Checking out {branch}...")
-            self.__checkout(branch, force, prevent_hooks, is_tag)
+            return self.__checkout(branch, force, prevent_hooks, is_tag)
 
     # Helper to configure git to use long paths. Repo must be initialized.
     def __config_long_paths_if_needed(self):
@@ -189,10 +189,10 @@ class Git:
     def __checkout(self, branch: str, force: bool, prevent_hooks: bool, is_tag: bool):
         if self.remote is None:
             raise CheckoutException(branch, self.root, "Failed to checkout because the remote is not set!")
-        self.reset()
         ex = cast(type[ExecuteException], partial(CheckoutException.from_execute, branch, self.root))
         self.__config_long_paths_if_needed()
         if force or self.current_branch() != branch:
+            self.reset()
             fr = execute(["git", "fetch", "--progress", "--depth", "1", self.remote,
                           f"+refs/{"tags" if is_tag else "heads"}/{branch}:refs/remotes/{self.remote}/{branch}"], cwd=self.root,
                          output=ExecuteOutputOptions.FILE | ExecuteOutputOptions.STDOUT,

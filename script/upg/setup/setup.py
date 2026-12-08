@@ -1,9 +1,11 @@
 import asyncio
+import logging
 import shutil
 import sys
 import tarfile
 import zipfile
 from pathlib import Path
+from upg.build.get_ubt_env import get_ubt_env
 from upg.setup.constants import LOCAL_GIT_DEPS, CDN_DEPS, REMOTE_GIT_DEPS
 from utility import execute
 from urllib.request import Request, urlopen
@@ -17,6 +19,11 @@ from urllib.request import Request, urlopen
 # but it's very buggy on a majority of versions that are more than a year old so we manually patch versions < 5.2
 def setup(major: int, minor: int, patch: int, repo_root: Path, pat: str,
           env: dict[str, str] | None = None):
+    if (repo_root / ".setup").exists():
+        logging.info("Repo already setup for this version!")
+        return
+    if major == 5:
+        env = get_ubt_env() | (env or {})
     if (major, minor) >= (5, 2):
         run_setup_script(repo_root, env)
     elif (major == 4 and minor >= 11) or (major == 5 and minor < 2):
@@ -30,6 +37,9 @@ def setup(major: int, minor: int, patch: int, repo_root: Path, pat: str,
             unzip(path, repo_root)
     else:
         raise Exception(f"Unhandled version {major}-{minor}-{patch}")
+
+    with open(repo_root / ".setup", "w") as setup_file:
+        pass
 
 def run_setup_script(root: Path, env: dict[str, str] | None = None):
     if sys.platform == "win32":
@@ -45,6 +55,18 @@ def patch_gitdeps(major: int, minor: int, patch: int, root: Path):
     if not target.exists() or not target.is_file():
         raise Exception(f"No repo gitdeps for version {major}.{minor}.{patch}")
     shutil.copy2(path, target)
+
+    # Epic's CDN returns 403 for this pack, which contains only the Avid license PDF.
+    if b'<Pack Hash="60079f44b8b7b6c3f432fb78bff5b16074a33000"' not in path.read_bytes():
+        return
+
+    rule = "/Engine/Source/ThirdParty/Licenses/Avid_DNxHD_v2.5.2.37_License.pdf"
+    ignore_path = root / ".gitdepsignore"
+    rules = ignore_path.read_text(encoding="utf-8-sig") if ignore_path.exists() else ""
+    if rule not in rules.splitlines():
+        separator = "\n" if rules and not rules.endswith("\n") else ""
+        with ignore_path.open("a", encoding="utf-8") as ignore_file:
+            ignore_file.write(f"{separator}{rule}\n")
 
 # fetch from mega
 async def download_deps_from_cdn(major: int, minor: int, cache_dir: Path) -> Path:

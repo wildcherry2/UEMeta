@@ -42,7 +42,12 @@ def generate_compile_commands(version_or_tag: str, intermediate_dir: Path, platf
         raise Exception(f"Version could not be extracted from: {version_or_tag}")
 
     git = Git(intermediate_dir, "git@github.com:EpicGames/UnrealEngine.git")
-    git.checkout(version_or_tag, prevent_hooks=True, is_tag=is_tag)
+    if git.checkout(version_or_tag, prevent_hooks=True, is_tag=is_tag) == (0, "Branch is already checked out!"):
+        logging.info("Reusing existing git branch checkout...")
+        if  not (git.root / ".setup").exists():
+            logging.info("Branch is correct, but setup hasn't run yet, resetting this branch...")
+            git.reset()
+
 
     if patch is None: patch = "0"
     major = int(tag_result.group("major"))
