@@ -491,7 +491,7 @@ namespace {
                 type { type_name { versions { source_versions: "test-version" value: "T" } } is_builtin_or_template: true }
             }
         )pb");
-        const auto primary_id                      = functionId("::Owner::select", "(@0)<typename>");
+        const auto primary_id                      = functionId("::Owner::select", "(@0)<typename> -> @0");
         expectProto(*serialize(functions[0]), expectedMethod("select", primary_id, primary_traits));
         expectUnregistered(functions[0]);
         // Even if a caller erroneously registers a member, no top-level reference should leak into its specialization.
@@ -505,7 +505,7 @@ namespace {
                 type { type_name { versions { source_versions: "test-version" value: "int" } } is_builtin_or_template: true }
             }
         )pb");
-        expectProto(*serialize(functions[1]), expectedMethod("select", functionId("::Owner::select", "(int)<int>"), specialized_traits));
+        expectProto(*serialize(functions[1]), expectedMethod("select", functionId("::Owner::select", "(int)<int> -> int"), specialized_traits));
         expectUnregistered(functions[1]);
     }
 

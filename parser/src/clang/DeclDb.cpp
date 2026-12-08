@@ -336,6 +336,9 @@ void UEMeta::DeclDb::serializeIfNeeded(clang::FunctionDecl* decl) {
                 addForwardDeclaration(definition); // we'll serialize the def in a later visit
                 return;
             }
+            // Clang keeps hidden friend prototypes in dependent classes separate from the namespace declaration.
+            if (decl->getFriendObjectKind() == clang::Decl::FOK_Undeclared && decl->getLexicalDeclContext()->isDependentContext())
+                return;
             // no definition in this TU, but forward decls of free functions give enough info to serialize, so
             // serialize if we haven't done so already by returning here if it has a serialized identity
             if (decl_to_identity_map.contains(decl->getCanonicalDecl())) {

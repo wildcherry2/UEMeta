@@ -1239,7 +1239,7 @@ namespace {
         ASSERT_EQ(actual->methods_size(), 1);
         const auto& method = actual->methods(0);
         EXPECT_EQ(method.name(), "method");
-        expectId(method.func_id(), recordId("::Owner::method", "(@0)<typename>"));
+        expectId(method.func_id(), recordId("::Owner::method", "(@0)<typename> -> void"));
         ASSERT_EQ(method.common().parameters_size(), 1);
         expectVersioned(method.common().parameters(0).name(), "input");
         expectProto(method.common().parameters(0).type_ref(), builtin("T"));

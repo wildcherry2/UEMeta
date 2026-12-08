@@ -191,6 +191,13 @@ namespace UEMeta {
                 Super::putTemplateDetails(declared_params, p_msg->mutable_template_details(), hasher, specialization_args, primary_template_id);
             }
 
+            // Function templates can overload on their return type, including return-type SFINAE.
+            if (described_template || primary_template) {
+                const std::string return_type = Super::template_hash.getTypeHash(Super::decl->getDeclaredReturnType().getCanonicalType());
+                hasher.update(" -> ", 4);
+                hasher.update(return_type.data(), return_type.size());
+            }
+
             return Hash{hasher};
         }
 

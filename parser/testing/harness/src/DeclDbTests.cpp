@@ -186,7 +186,7 @@ namespace {
         for (auto* function : functions)
             ASSERT_NO_THROW(DeclDb::serializeIfNeeded(function));
         const auto ordinary_id = functionId("::ordinary", "(int)");
-        const auto template_id = functionId("::fn", "(@0,@1)<typename,typename>");
+        const auto template_id = functionId("::fn", "(@0,@1)<typename,typename> -> void");
         for (std::size_t i = 0; i < functions.size(); ++i)
             expectQuery(DeclDb::queryDeclIdentity(functions[i]), i < 2 ? ordinary_id : template_id);
         EXPECT_EQ(DeclDb::queryDecl(ordinary_id), functions[0]);
@@ -415,7 +415,7 @@ namespace {
         EXPECT_TRUE(outputFiles().empty());
         DeclDb::serializeIfNeeded(functions[2]);
         DeclDb::serializeIfNeeded(functions[3]);
-        const auto id = functionId("::fn", "(@0,@1)<typename,typename>");
+        const auto id = functionId("::fn", "(@0,@1)<typename,typename> -> void");
         for (const auto* function : functions)
             expectQuery(DeclDb::queryDeclIdentity(function), id);
         EXPECT_EQ(DeclDb::queryDecl(id), functions[2]);
