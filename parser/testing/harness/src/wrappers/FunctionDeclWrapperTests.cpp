@@ -40,6 +40,20 @@ namespace {
         EXPECT_EQ(UEMeta::DeclDb::queryDecl(id), functions[0]);
     }
 
+    TEST_F(FunctionDeclWrapperTest, FileScopeAnonymousNamespaceAppearsInNamesAndIds) {
+        const auto functions = parse(R"cpp(namespace {
+            void hidden();
+            template<class T> void hiddenTemplate(T value);
+        })cpp");
+        ASSERT_EQ(functions.size(), 2u);
+        const auto* ordinary = serialize(functions[0]);
+        const auto* templated = serialize(functions[1]);
+        expectProto(ordinary->metadata(), metadata("(anonymous namespace)::hidden", functionId("(anonymous namespace)::hidden"), 0));
+        expectProto(templated->metadata(),
+                    metadata("(anonymous namespace)::hiddenTemplate",
+                             functionId("(anonymous namespace)::hiddenTemplate", "(@0)<typename> -> void"), 1));
+    }
+
     TEST_F(FunctionDeclWrapperTest, DistinguishesStorageClassesIncludingCLinkageDeclarations) {
         const auto functions = parse(R"cpp(
             void ordinary(); static void internal(); extern void external();

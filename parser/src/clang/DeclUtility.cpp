@@ -11,7 +11,21 @@
 
 namespace {
     uint64_t next_decl_occurrence = 0;
-} // namespace
+
+    bool printAnonymousNamespaceFallback(llvm::raw_ostream& os, const clang::Decl* decl,
+                                         bool flatten_anonymous_namespace = false) {
+        const auto* named_decl = llvm::dyn_cast<clang::NamedDecl>(decl);
+        const auto* scope = llvm::dyn_cast<clang::NamespaceDecl>(decl->getDeclContext()->getRedeclContext());
+        if (!named_decl || !scope || !scope->isAnonymousNamespace())
+            return false;
+
+        if (flatten_anonymous_namespace)
+            os << "::";
+        else
+            named_decl->printNestedNameSpecifier(os, UEMeta::getPrintingPolicyForDependence(decl->getASTContext(), true));
+        return true;
+    }
+}
 
 uint64_t UEMeta::allocateDeclOccurrence() {
     return next_decl_occurrence++;
@@ -21,7 +35,8 @@ void UEMeta::resetDeclOccurrences() {
     next_decl_occurrence = 0;
 }
 
-void UEMeta::putContextFQN(llvm::raw_string_ostream& out_stream, const clang::Decl* for_decl) {
+void UEMeta::putContextFQN(llvm::raw_string_ostream& out_stream, const clang::Decl* for_decl,
+                           bool flatten_anonymous_namespace) {
     if (!for_decl || !for_decl->getDeclContext()) {
         throw DeclException(for_decl, "DeclContext not found!");
     }
@@ -30,7 +45,10 @@ void UEMeta::putContextFQN(llvm::raw_string_ostream& out_stream, const clang::De
     // that context would skip a scope (or the translation unit entirely).
     const clang::NestedNameSpecifier scope_nns = clang::TypeName::getFullyQualifiedDeclaredContext(context, for_decl, true);
     if (!scope_nns) {
-        throw DeclException(for_decl, "Failed to get scope of anonymous enumerators!");
+        // TypeName skips anonymous namespaces and can return an empty qualifier at file scope.
+        if (!printAnonymousNamespaceFallback(out_stream, for_decl, flatten_anonymous_namespace))
+            throw DeclException(for_decl, "Failed to get scope!");
+        return;
     }
     // Print TypeName's rewritten qualifiers instead of recomputing declaration scopes.
     scope_nns.print(out_stream, getPrintingPolicyForDependence(context, true));
@@ -60,7 +78,10 @@ std::string UEMeta::TemplateHashPrinter::getTypeHash(clang::QualType type) const
 }
 
 void UEMeta::TemplateHashPrinter::printContext(llvm::raw_ostream& os, const clang::Decl* named_decl) const {
-    printQualifier(os, clang::TypeName::getFullyQualifiedDeclaredContext(getASTContext(), named_decl, true));
+    if (const auto qualifier = clang::TypeName::getFullyQualifiedDeclaredContext(getASTContext(), named_decl, true))
+        printQualifier(os, qualifier);
+    else
+        printAnonymousNamespaceFallback(os, named_decl);
 }
 
 void UEMeta::TemplateHashPrinter::withParameterScope(const clang::TemplateParameterList* params, llvm::function_ref<void()> visit) const {

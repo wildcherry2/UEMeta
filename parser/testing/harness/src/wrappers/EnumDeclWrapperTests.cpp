@@ -322,6 +322,29 @@ namespace {
         EXPECT_TRUE(variables[0]->is_anon_enum_value());
     }
 
+    TEST_F(EnumDeclWrapperTest, FileScopeAnonymousNamespaceFlattensOnlyUnnamedEnumerators) {
+        const auto enums = parse("namespace { enum Named { Member }; enum { Constant = 9 }; }");
+        ASSERT_EQ(enums.size(), 2u);
+        auto& context = enums[0]->getASTContext();
+        auto policy = context.getPrintingPolicy();
+        policy.FullyQualifiedName = true;
+        context.setPrintingPolicy(policy);
+
+        const auto* named = asEnum(enums[0]);
+        ASSERT_NE(named, nullptr);
+        expectMetadata(named->metadata(), "(anonymous namespace)::Named");
+        expectId(named->metadata().decl_id(), enumId("(anonymous namespace)::Named"));
+
+        const auto unnamed = EnumDeclWrapper{enums[1], arena}.toIntermediateRepresentation();
+        ASSERT_TRUE(std::holds_alternative<Variables>(unnamed));
+        const auto& variables = std::get<Variables>(unnamed);
+        ASSERT_EQ(variables.size(), 1u);
+        expectMetadata(variables[0]->metadata(), "::Constant");
+        expectId(variables[0]->metadata().decl_id(), variableId("::Constant"));
+        expectVersioned(variables[0]->default_value(), "9");
+        EXPECT_TRUE(variables[0]->is_anon_enum_value());
+    }
+
     TEST_F(EnumDeclWrapperTest, NestedNamedEnumKeepsItsOwningRecordInTheQualifiedName) {
         const auto enums = parse("namespace N { struct Owner { enum struct Mode : char { Off, On }; }; }");
         ASSERT_EQ(enums.size(), 1u);

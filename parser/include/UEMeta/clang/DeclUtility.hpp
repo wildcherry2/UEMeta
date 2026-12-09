@@ -63,7 +63,8 @@ namespace UEMeta {
     uint64_t allocateDeclOccurrence();
     void     resetDeclOccurrences();
 
-    void putContextFQN(llvm::raw_string_ostream& out_stream, const clang::Decl* for_decl);
+    void putContextFQN(llvm::raw_string_ostream& out_stream, const clang::Decl* for_decl,
+                       bool flatten_anonymous_namespace = false);
     [[nodiscard]] clang::PrintingPolicy getPrintingPolicyForDependence(const clang::ASTContext& context, bool is_dependent);
 
     /// Share parameter spellings while carrying the active scope's numbering into a nested wrapper.
