@@ -13,7 +13,7 @@ def get_uproject(major: int, minor: int, patch: int):
         ]
     }
 
-    if (major == 4 and minor >= 0) or (major == 4 and minor <= 4):
+    if major == 4 and minor <= 4:
         # noinspection bad-index
         out["Plugins"] = [
             {

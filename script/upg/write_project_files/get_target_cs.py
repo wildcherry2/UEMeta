@@ -1,8 +1,14 @@
+def get_windows_sdk_version(major: int, minor: int) -> str:
+    # SDK 19041's enum operators avoid C4577 with UE 4.20–4.21's DirectX headers.
+    return "10.0.19041.0" if major == 4 and 20 <= minor <= 21 else "10.0.22621.0"
+
+
 def get_target_cs(major: int, minor: int, patch: int):
     version = (major, minor)
     windows_rules = []
-    if (4, 22) <= version <= (5, 3):
-        windows_rules.append('WindowsPlatform.WindowsSdkVersion = WindowsPlatform.WindowsSdkVersion ?? "10.0.22621.0";')
+    if (4, 20) <= version <= (5, 3):
+        sdk_version = get_windows_sdk_version(major, minor)
+        windows_rules.append(f'WindowsPlatform.WindowsSdkVersion = WindowsPlatform.WindowsSdkVersion ?? "{sdk_version}";')
     if (4, 16) <= version <= (5, 0):
         windows_rules.append('GlobalDefinitions.Add("NTDDI_WIN10_GE=0x0A000010");')
 

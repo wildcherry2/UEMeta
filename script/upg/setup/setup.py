@@ -1,13 +1,15 @@
-import asyncio
+import json
 import logging
+import os
 import shutil
 import sys
 import tarfile
 import zipfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from upg.build.get_ubt_env import get_ubt_env
 from upg.setup.constants import LOCAL_GIT_DEPS, CDN_DEPS, REMOTE_GIT_DEPS
-from utility import execute
+from utility import execute, ExecuteOutputOptions
 from urllib.request import Request, urlopen
 
 # versions 4.11 to 5.1 (patches included) have broken gitdeps that need replacement before running setup
@@ -30,7 +32,7 @@ def setup(major: int, minor: int, patch: int, repo_root: Path, pat: str,
         patch_gitdeps(major, minor, patch, repo_root)
         run_setup_script(repo_root, env)
     elif major == 4 and 6 <= minor < 11:
-        path = asyncio.run(download_deps_from_cdn(major, minor, repo_root.parent / "zips"))
+        path = download_deps_from_cdn(major, minor, repo_root.parent / "zips")
         untar(path, repo_root)
     elif major == 4 and minor < 6:
         for path in download_deps_from_github(major, minor, patch, repo_root.parent / "zips", pat):
@@ -48,7 +50,14 @@ def run_setup_script(root: Path, env: dict[str, str] | None = None):
         execute([root / "Setup.sh", "--force"], cwd=root, addl_env=env)
 
 def patch_gitdeps(major: int, minor: int, patch: int, root: Path):
-    path = LOCAL_GIT_DEPS[major][minor][patch]
+    if major == 4:
+        # A UE4 minor branch points at its latest patch release.
+        version_file = root / "Engine/Build/Build.version"
+        if version_file.is_file():
+            version = json.loads(version_file.read_text(encoding="utf-8-sig"))
+            if (version["MajorVersion"], version["MinorVersion"]) == (major, minor):
+                patch = version["PatchVersion"]
+    path = LOCAL_GIT_DEPS[major][minor].get(patch)
     if path is None:
         raise Exception(f"No local gitdeps for version {major}.{minor}.{patch}")
     target = root / "Engine" / "Build" / "Commit.gitdeps.xml"
@@ -68,39 +77,57 @@ def patch_gitdeps(major: int, minor: int, patch: int, root: Path):
         with ignore_path.open("a", encoding="utf-8") as ignore_file:
             ignore_file.write(f"{separator}{rule}\n")
 
-# fetch from mega
-async def download_deps_from_cdn(major: int, minor: int, cache_dir: Path) -> Path:
+def download_deps_from_cdn(major: int, minor: int, cache_dir: Path) -> Path:
     out_path = cache_dir / f"{major}-{minor}.tar.zst"
-    if out_path.exists(): return out_path
-    from mega.client import MegaNzClient
-    if not cache_dir.exists(): cache_dir.mkdir(exist_ok=True, parents=True)
+    for archive in (out_path, cache_dir / f"UE_{major}.{minor}_setup.tar.zst"):
+        if archive.is_file():
+            return archive
 
-    url = CDN_DEPS[major][minor]
-    if url is None:
-        raise Exception(f"No CDN deps for version {major}.{minor}!")
-    async with MegaNzClient() as client:
-        handle, key = client.parse_file_url(url)
-        path = await client.download_public_file(handle, key, cache_dir)
-        return path.rename(out_path)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    logging.info("Downloading UE %d.%d dependencies from MEGA...", major, minor)
+    with TemporaryDirectory(dir=cache_dir) as download_dir:
+        execute([get_mega_get(), CDN_DEPS[major][minor], download_dir],
+                fail_msg="MEGAcmd download failed", output=ExecuteOutputOptions.FILE | ExecuteOutputOptions.STDOUT,
+                capture_to_file=True, close_stdin=True)
+        files = [path for path in Path(download_dir).rglob("*") if path.is_file()]
+        if len(files) != 1:
+            raise ValueError(f"MEGAcmd downloaded {len(files)} files for UE {major}.{minor}, expected one.")
+        files[0].replace(out_path)
+    return out_path
+
+
+def get_mega_get() -> Path:
+    candidates = [os.environ.get("UEMETA_MEGA_GET"), shutil.which("mega-get")]
+    for key in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"):
+        if root := os.environ.get(key):
+            candidates.append(str(Path(root) / "MEGAcmd/mega-get.bat"))
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return Path(candidate)
+    raise FileNotFoundError("Install MEGAcmd or set UEMETA_MEGA_GET to its mega-get command.")
 
 # fetch from github
 def download_deps_from_github(major: int, minor: int, patch: int, cache_dir: Path, pat: str) -> list[Path]:
-    urls = REMOTE_GIT_DEPS[major][minor][patch]
+    urls = REMOTE_GIT_DEPS[major][minor].get(patch)
     if not urls:
-        raise Exception(f"No known remote git deps for version {major}.{minor}!")
+        raise Exception(f"No known remote git deps for version {major}.{minor}.{patch}!")
     version_cache = cache_dir / f"{major}.{minor}.{patch}"
     version_cache.mkdir(exist_ok=True, parents=True)
     paths = []
     for index, url in enumerate(urls, start=1):
         out_path = version_cache / f"Required_{index}of{len(urls)}.zip"
+        logging.info(f"Downloading dependency from {url} to {out_path}...")
         if not out_path.exists():
             if not pat:
                 raise ValueError("A GitHub PAT is required to fetch older Unreal dependencies.")
             headers = {"Accept": "application/octet-stream", "User-Agent": "curl", "Authorization": f"token {pat}"}
+            download_path = out_path.with_suffix(".download")
             with urlopen(Request(url, headers=headers)) as response:
-                with open(out_path, "wb") as download_file:
+                with download_path.open("wb") as download_file:
                     shutil.copyfileobj(response, download_file)
+            download_path.replace(out_path)
         paths.append(out_path)
+    logging.info(f"Downloaded dependencies from github!")
     return paths
 
 def untar(in_tar_zst: Path, out_dir: Path):
@@ -111,6 +138,7 @@ def untar(in_tar_zst: Path, out_dir: Path):
     if not out_dir.exists() or not out_dir.is_dir():
         raise NotADirectoryError(f"{out_dir} is not an existing directory!")
 
+    logging.info(f"Extracting {in_tar_zst}...")
     with tarfile.open(in_tar_zst, mode="r:zst") as tar:
         tar.extractall(out_dir)
 
@@ -121,6 +149,12 @@ def unzip(in_zip: Path, out_dir: Path):
         raise Exception(f"{in_zip} is not a zip file!")
     if not out_dir.exists() or not out_dir.is_dir():
         raise NotADirectoryError(f"{out_dir} is not an existing directory!")
-
-    with zipfile.ZipFile(in_zip, mode="r") as zip:
-        zip.extractall(out_dir)
+    logging.info(f"Extracting {in_zip}...")
+    with zipfile.ZipFile(in_zip, mode="r") as archive:
+        for member in archive.infolist():
+            try:
+                archive.extract(member, out_dir)
+            except zipfile.BadZipFile as error:
+                if not str(error).startswith("Bad CRC-32"):
+                    raise
+                logging.warning(f"Bad CRC in {in_zip.name} for {member.filename}. Continuing with the other entries.")

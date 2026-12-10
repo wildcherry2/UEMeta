@@ -2,8 +2,10 @@ import logging
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from enum import Flag, auto
 from functools import partial
+from tempfile import TemporaryFile
 from typing import Optional, cast, Sequence
 from utility.log_util import log_exc
 
@@ -54,7 +56,15 @@ def execute(argv: str | bytes | os.PathLike[str] | os.PathLike[bytes] | Sequence
             log_on_error: bool = True,
             output = ExecuteOutputOptions.LOGGER,
             addl_env: Optional[dict[str, str]] = None,
-            shell: bool = False) -> tuple[int, str]:
+            shell: bool = False,
+            capture_to_file: bool = False,
+            close_stdin: bool = False) -> tuple[int, str]:
+    """Run a command and capture combined output.
+
+    File-backed capture reports output after the direct child exits and avoids
+    waiting for a pipe that a background child may still hold open.
+    Set close_stdin to give the command EOF on standard input.
+    """
 
     out = ""
     is_silent = output == ExecuteOutputOptions.SILENT
@@ -65,9 +75,18 @@ def execute(argv: str | bytes | os.PathLike[str] | os.PathLike[bytes] | Sequence
     if addl_env is not None and len(addl_env) > 0:
         addl_env = __merge_env(addl_env)
 
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, cwd=cwd, env=addl_env, shell=shell) as proc:
-        if proc.stdout:
-            for line in proc.stdout:
+    with (
+        (TemporaryFile(mode="w+", errors="replace") if capture_to_file else nullcontext()) as capture,
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL if close_stdin else None,
+                         stdout=capture if capture is not None else subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, bufsize=1, cwd=cwd, env=addl_env, shell=shell) as proc,
+    ):
+        if capture is not None:
+            proc.wait()
+            capture.seek(0)
+        lines = capture if capture is not None else proc.stdout
+        if lines is not None:
+            for line in lines:
                 out += line
                 if not is_silent:
                     if use_logger:

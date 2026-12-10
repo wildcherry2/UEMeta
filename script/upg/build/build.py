@@ -1,8 +1,6 @@
 import logging
-import os
 from pathlib import Path
 from shlex import join as shell_join, quote as shell_quote
-from subprocess import list2cmdline
 
 import sys
 
@@ -10,6 +8,7 @@ from upg.build.get_bundled_dotnet import get_bundled_dotnet
 from upg.build.get_ubt_args import get_ubt_args
 from upg.build.get_ubt_env import get_ubt_env
 from upg.build.get_ubt_path import get_ubt_path
+from upg.build.get_vcvars_command import get_vcvars_command
 from utility import execute, ExecuteOutputOptions
 
 
@@ -21,22 +20,20 @@ def build(major: int, minor: int, patch: int, unreal_dir: Path, uproject_file: P
                 logging.info("Build already completed!")
                 return
 
-    dotnet = get_bundled_dotnet(major, minor, patch, unreal_dir)
     ubt = get_ubt_path(major, unreal_dir)
-    args = [str(dotnet), str(ubt), *get_ubt_args(major, minor, uproject_file, platform, config)]
-    env = get_ubt_env()
+    args = [str(ubt), *get_ubt_args(major, minor, uproject_file, platform, config)]
+    if major >= 5:
+        args.insert(0, str(get_bundled_dotnet(major, minor, patch, unreal_dir)))
+    env = get_ubt_env(major, minor)
     if sys.platform == "win32":
-        if (major, minor) == (5, 0):
-            # The separate UnrealHeaderTool target inherits the MSVC environment.
-            define = "/DNTDDI_WIN10_GE=0x0A000010"
-            cl_flags = os.environ.get("CL", "")
-            if define.lower() not in cl_flags.lower():
-                env["CL"] = f"{cl_flags} {define}".strip()
-
-        # CALL keeps the batch script's environment available to the build command.
-        setup_command = list2cmdline([str(inject_vars_script), "x64"])
-        command = f"call {setup_command} && {list2cmdline(args)}"
+        command = get_vcvars_command(inject_vars_script, args)
+        if major == 4 and minor <= 12:
+            # These branches only record C++ commands in the XGE graph. Export before
+            # building, while the compile actions are still pending.
+            execute(f"{command} -XGEExport", shell=True, addl_env=env)
     else:
+        if major == 4:
+            args.insert(0, "mono")
         command = f"{shell_quote(str(inject_vars_script))} && {shell_join(args)}"
 
     execute(command,
