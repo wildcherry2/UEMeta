@@ -26,10 +26,10 @@ def setup(major: int, minor: int, patch: int, repo_root: Path, pat: str,
         return
     if major == 5:
         env = get_ubt_env() | (env or {})
-    if (major, minor) >= (5, 2):
-        run_setup_script(repo_root, env)
-    elif (major == 4 and minor >= 11) or (major == 5 and minor < 2):
-        patch_gitdeps(major, minor, patch, repo_root)
+    version = (major, minor)
+    if version >= (4, 11):
+        if version < (5, 2):
+            patch_gitdeps(major, minor, patch, repo_root)
         run_setup_script(repo_root, env)
     elif major == 4 and 6 <= minor < 11:
         path = download_deps_from_cdn(major, minor, repo_root.parent / "zips")

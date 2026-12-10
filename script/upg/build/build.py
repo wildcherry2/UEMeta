@@ -23,7 +23,7 @@ def build(major: int, minor: int, patch: int, unreal_dir: Path, uproject_file: P
     ubt = get_ubt_path(major, unreal_dir)
     args = [str(ubt), *get_ubt_args(major, minor, uproject_file, platform, config)]
     if major >= 5:
-        args.insert(0, str(get_bundled_dotnet(major, minor, patch, unreal_dir)))
+        args.insert(0, str(get_bundled_dotnet(major, minor, unreal_dir)))
     env = get_ubt_env(major, minor)
     if sys.platform == "win32":
         command = get_vcvars_command(inject_vars_script, args)

@@ -15,10 +15,9 @@ from upg.write_project_files.get_metadata_analysis import get_metadata_analysis
 from upg.write_project_files.patch_ue4_windows import patch_ue4_windows
 from utility import execute
 
-def write_project_files(major: int, minor: int, patch: int, intermediate_dir: Path, headers: list[str],
-                        modules: list[str], inject_vars_script: Path):
-    unreal_root = intermediate_dir / "UnrealEngine" #todo pass in git root
-    project_root = intermediate_dir / "MetadataHarness"
+def write_project_files(major: int, minor: int, patch: int, unreal_root: Path, headers: list[str],
+                        modules: list[str], inject_vars_script: Path) -> Path:
+    project_root = unreal_root.parent / "MetadataHarness"
     uproject = project_root / "MetadataHarness.uproject"
     project_sources = project_root / "Source" / "MetadataHarness"
     target_cs = project_root / "Source" / "MetadataHarness.Target.cs"
@@ -53,7 +52,7 @@ def write_project_files(major: int, minor: int, patch: int, intermediate_dir: Pa
         target_cs_file.write(get_target_cs(major, minor, patch))
 
     with open(build_cs, "w", encoding="utf-8") as build_cs_file:
-        build_cs_file.write(get_build_cs(major, minor, patch, modules))
+        build_cs_file.write(get_build_cs(major, minor, modules))
 
     with open(harness_header, "w", encoding="utf-8") as harness_header_file:
         harness_header_file.write(get_metadata_harness_h(major, minor))
@@ -66,7 +65,7 @@ def write_project_files(major: int, minor: int, patch: int, intermediate_dir: Pa
         """)
 
     with open(analysis_cpp, "w", encoding="utf-8") as analysis_cpp_file:
-        analysis_cpp_file.write(get_metadata_analysis(major, minor, patch, headers))
+        analysis_cpp_file.write(get_metadata_analysis(major, minor, headers))
 
     generate_project_files_script = unreal_root / f"GenerateProjectFiles.{"bat" if sys.platform == "win32" else "sh"}"
 

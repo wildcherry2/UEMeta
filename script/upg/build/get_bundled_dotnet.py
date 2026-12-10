@@ -3,13 +3,13 @@ import sys
 from pathlib import Path
 from utility import log_exc
 
-def get_bundled_dotnet(major: int, minor: int, patch: int, unreal_repo: Path):
+def get_bundled_dotnet(major: int, minor: int, unreal_repo: Path):
     dotnet_root = unreal_repo / "Engine" / "Binaries" / "ThirdParty" / "DotNet"
     if not dotnet_root.exists():
         log_exc("Failed to find ThirdParty/DotNet for UnrealEngine.")
 
     dotnet_exe = f"dotnet{'.exe' if sys.platform == 'win32' else ''}"
-    platform_dir = get_platform_dict(major, minor, patch)[sys.platform]
+    platform_dir = get_platform_dict(major, minor)[sys.platform]
 
     if (major, minor) == (5, 0):
         bundled_dotnet = dotnet_root / platform_dir / dotnet_exe
@@ -31,7 +31,7 @@ def get_bundled_dotnet(major: int, minor: int, patch: int, unreal_repo: Path):
         log_exc("Failed to find bundled DotNet for UnrealEngine.")
     return (bundled_dotnet_versions[0] / platform_dir / dotnet_exe).resolve()
 
-def get_platform_dict(major: int, minor: int, patch: int):
+def get_platform_dict(major: int, minor: int):
     if major == 5 and minor >= 5:
         return {"win32": "win-x64", 'linux': 'linux-x64', 'darwin': 'mac-x64'}
     if major == 5 and 1 <= minor <= 4:

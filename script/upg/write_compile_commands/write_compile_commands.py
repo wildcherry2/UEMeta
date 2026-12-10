@@ -7,7 +7,7 @@ from upg.write_compile_commands.get_ue4_compile_command import get_ue4_compile_c
 from utility import execute
 
 
-def write_compile_commands(major: int, minor: int, patch: int, unreal_repo: Path, uproject: Path, platform: str, config: str):
+def write_compile_commands(major: int, minor: int, unreal_repo: Path, uproject: Path, platform: str, config: str) -> Path:
     cc_path = unreal_repo / "compile_commands.json"
     if major == 5:
         generate_project_files = unreal_repo / f"GenerateProjectFiles.{"bat" if sys.platform == "win32" else "sh"}"

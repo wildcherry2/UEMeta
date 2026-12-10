@@ -1,6 +1,5 @@
 import re
 import sys
-from os import PathLike
 from pathlib import Path
 
 import psutil
@@ -22,7 +21,7 @@ logging.basicConfig(
 tag_heuristic = re.compile(r"^(?P<version>(?P<major>\d+)\.(?P<minor>\d+)(\.(?P<patch>\d+))?)(-(?P<tag>.+))?$", flags=re.MULTILINE)
 
 #todo platform/config should be enums from config
-def generate_compile_commands(version_or_tag: str, intermediate_dir: Path, platform: str, config: str, pat: str, headers: list[str], modules: list[str], inject_vars_script: Path) -> str | Path | PathLike:
+def generate_compile_commands(version_or_tag: str, intermediate_dir: Path, platform: str, config: str, pat: str, headers: list[str], modules: list[str], inject_vars_script: Path) -> Path:
     if sys.platform == "win32" and platform.casefold() != "win64":
         raise ValueError(f"Win64 is the only supported Windows target, got {platform!r}.")
     kill_net_hosts()
@@ -58,9 +57,9 @@ def generate_compile_commands(version_or_tag: str, intermediate_dir: Path, platf
     patch = int(patch)
 
     setup(major, minor, patch, git.root, pat)
-    uproject_file = write_project_files(major, minor, patch, intermediate_dir, headers, modules, inject_vars_script)
+    uproject_file = write_project_files(major, minor, patch, git.root, headers, modules, inject_vars_script)
     build(major, minor, patch, git.root, uproject_file, platform, config, inject_vars_script)
-    return write_compile_commands(major, minor, patch, git.root, uproject_file, platform, config)
+    return write_compile_commands(major, minor, git.root, uproject_file, platform, config)
 
 def kill_net_hosts():
     # Loop through all running processes

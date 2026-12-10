@@ -5,67 +5,9 @@ def get_windows_sdk_version(major: int, minor: int) -> str:
 
 def get_target_cs(major: int, minor: int, patch: int):
     version = (major, minor)
-    windows_rules = []
-    if (4, 20) <= version <= (5, 3):
-        sdk_version = get_windows_sdk_version(major, minor)
-        windows_rules.append(f'WindowsPlatform.WindowsSdkVersion = WindowsPlatform.WindowsSdkVersion ?? "{sdk_version}";')
-    if (4, 16) <= version <= (5, 0):
-        windows_rules.append('GlobalDefinitions.Add("NTDDI_WIN10_GE=0x0A000010");')
-
-    windows_settings = ""
-    if windows_rules:
-        statements = "\n".join(f"{rule}" for rule in windows_rules)
-        windows_settings = f"""
-                            if (Target.Platform == UnrealTargetPlatform.Win64)
-                            {{
-                                {statements}
-                            }}"""
-
-    if version >= (5, 1):
-        return f"""
-                    using UnrealBuildTool;
-
-                    public class MetadataHarnessTarget : TargetRules
-                    {{
-                        public MetadataHarnessTarget(TargetInfo Target) : base(Target)
-                        {{
-                            Type = TargetType.Game;
-                            ExtraModuleNames.Add("MetadataHarness");
-                            DefaultBuildSettings = BuildSettingsVersion.Latest;
-                            IncludeOrderVersion = EngineIncludeOrderVersion.Latest;{windows_settings}
-                        }}
-                    }}
-                """
-    elif major == 5 or (major == 4 and minor >= 24):
-        return f"""
-                    using UnrealBuildTool;
-
-                    public class MetadataHarnessTarget : TargetRules
-                    {{
-                        public MetadataHarnessTarget(TargetInfo Target) : base(Target)
-                        {{
-                            Type = TargetType.Game;
-                            ExtraModuleNames.Add("MetadataHarness");
-                            DefaultBuildSettings = BuildSettingsVersion.Latest;{windows_settings}
-                        }}
-                    }}
-                """
-
-    elif major == 4 and 16 <= minor <= 23:
-        return f"""
-                    using UnrealBuildTool;
-    
-                    public class MetadataHarnessTarget : TargetRules
-                    {{
-                        public MetadataHarnessTarget(TargetInfo Target) : base(Target)
-                        {{
-                            Type = TargetType.Game;
-                            ExtraModuleNames.Add("MetadataHarness");{windows_settings}
-                        }}
-                    }}
-                """
-
-    elif major == 4 and minor < 16:
+    if major < 4:
+        raise Exception(f"Unknown Target.cs for version {major}.{minor}.{patch}!")
+    if major == 4 and minor < 16:
         return """
                     using UnrealBuildTool;
                     using System.Collections.Generic;
@@ -88,4 +30,33 @@ def get_target_cs(major: int, minor: int, patch: int):
                     }
                 """
 
-    raise Exception(f"Unknown Target.cs for version {major}.{minor}.{patch}!")
+    rules = []
+    if version >= (4, 24):
+        rules.append('DefaultBuildSettings = BuildSettingsVersion.Latest;')
+    if version >= (5, 1):
+        rules.append('IncludeOrderVersion = EngineIncludeOrderVersion.Latest;')
+
+    windows_rules = []
+    if (4, 20) <= version <= (5, 3):
+        sdk_version = get_windows_sdk_version(major, minor)
+        windows_rules.append(f'WindowsPlatform.WindowsSdkVersion = WindowsPlatform.WindowsSdkVersion ?? "{sdk_version}";')
+    if (4, 16) <= version <= (5, 0):
+        windows_rules.append('GlobalDefinitions.Add("NTDDI_WIN10_GE=0x0A000010");')
+
+    if windows_rules:
+        rules.extend(["if (Target.Platform == UnrealTargetPlatform.Win64)", "{"])
+        rules.extend(f"    {rule}" for rule in windows_rules)
+        rules.append("}")
+
+    statements = "".join(f"\n        {rule}" for rule in rules)
+    return f"""using UnrealBuildTool;
+
+                public class MetadataHarnessTarget : TargetRules
+                {{
+                    public MetadataHarnessTarget(TargetInfo Target) : base(Target)
+                    {{
+                        Type = TargetType.Game;
+                        ExtraModuleNames.Add("MetadataHarness");{statements}
+                    }}
+                }}
+            """

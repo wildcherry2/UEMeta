@@ -1,5 +1,5 @@
 
-def get_metadata_analysis(major: int, minor: int, patch: int, include_list: list[str]):
+def get_metadata_analysis(major: int, minor: int, include_list: list[str]):
     includes = "".join(f'#include "{header.replace("\\", "/")}"\n' for header in include_list)
     if major == 4 and minor <= 14:
         includes = includes.replace("CoreMinimal.h", "Core.h")
