@@ -8,6 +8,7 @@
 
 #include "UEMeta/Cli.hpp"
 #include "UEMeta/clang/DeclDb.hpp"
+#include "UEMeta/clang/ReflectionDb.hpp"
 
 UEMeta::MetaASTConsumer::MetaASTConsumer(std::string tu_name) :
     tu_name(std::move(tu_name)), parse_logger(fmtquill::format("Parsing TU {}...", this->tu_name)) {}
@@ -38,11 +39,6 @@ bool UEMeta::MetaASTConsumer::VisitVarDecl(clang::VarDecl* decl) {
     return true;
 }
 
-bool UEMeta::MetaASTConsumer::VisitNamespaceDecl(clang::NamespaceDecl* decl) {
-    DeclDb::serializeIfNeeded(decl);
-    return true;
-}
-
 void UEMeta::MetaASTConsumer::Initialize(clang::ASTContext& context) {
     UEM_INFO("Starting TU '{}' parsing (this may take a moment)!", tu_name);
     auto policy               = context.getPrintingPolicy();
@@ -65,7 +61,7 @@ void UEMeta::MetaASTConsumer::HandleTranslationUnit(clang::ASTContext& context) 
     else {
         UEM_ERROR("(clang) AST traversal aborted.");
     }
-
+    ReflectionDb::serializeReflectionCache();
     DeclDb::serializeForwardDeclarations();
     DeclDb::awaitPendingSerializations();
 }

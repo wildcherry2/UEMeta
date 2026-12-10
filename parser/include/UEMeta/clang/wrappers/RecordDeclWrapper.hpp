@@ -30,13 +30,15 @@ namespace UEMeta {
         // Anonymous global unions produce variables marked with is_anon_union_value.
         using IntermediateRepresentation = std::variant<ParserTypes::TLRecordDeclaration*, std::vector<ParserTypes::TLGlobalVariableDeclaration*>>;
 
-        explicit RecordDeclWrapper(const clang::RecordDecl* decl, const std::shared_ptr<google::protobuf::Arena>& arena) : DeclWrapper(decl, arena) {}
+        explicit RecordDeclWrapper(const clang::RecordDecl* decl, const std::shared_ptr<google::protobuf::Arena>& arena,
+                                   TemplateContext enclosing = {}) : DeclWrapper(decl, arena, std::move(enclosing)) {}
 
         /**
          * Returns one record for an ordinary or field-owned definition, or a vector of variables
          * for a file-scope anonymous union. Callers must handle forward declarations first.
          * Nested semantically anonymous records must go through their owner's extraction
          * path, not a standalone call to toIntermediateRepresentation().
+         * Records with direct or indirect virtual bases are unsupported and rejected.
          *
          * This is a single-pass operation, not a pure/repeatable conversion: despite const,
          * it allocates messages and updates DeclDb's identities, forwards and visited set.

@@ -9,7 +9,7 @@
 #include "clang/Frontend/TextDiagnosticPrinter.h"
 #include "UEMeta/clang/DeclDb.hpp"
 #include "UEMeta/clang/MetaASTConsumer.hpp"
-#include "UEMeta/clang/wrappers/DeclWrapper.hpp"
+#include "UEMeta/clang/DeclUtility.hpp"
 
 void UEMeta::Repl::startLoop() {
     while (std::cin) {
@@ -40,11 +40,15 @@ void UEMeta::Repl::startLoop() {
         }
 
         static std::vector<std::string> clang_args = [] -> std::vector<std::string> {
-            const std::unordered_set<std::string>& from_cli = Config::getConfig().getAdditionalClangArgs();
-            if (from_cli.empty()) {
-                return std::vector<std::string>{"-std=c++20", "-fparse-all-comments", "-Wno-missing-declarations", "--target=x86_64-pc-windows-msvc"};
+            auto args = Config::getConfig().getAdditionalClangArgs();
+            if (args.empty()) {
+                args = {"-std=c++20", "-fparse-all-comments", "-Wno-missing-declarations"};
+                #ifdef WIN32
+                args.emplace_back("--target=x86_64-pc-windows-msvc");
+                #endif
             }
-            return std::vector<std::string>{from_cli.begin(), from_cli.end()};
+            args.emplace_back("-resource-dir=" + (StablePath::currentProgramDirectory() / "resources").string());
+            return args;
         }();
 
         std::unique_ptr<clang::ASTUnit> ast_unit = clang::tooling::buildASTFromCodeWithArgs(code, clang_args, "repl.cpp");
@@ -67,6 +71,6 @@ void UEMeta::Repl::startLoop() {
 
         DeclDb::awaitPendingSerializations();
         DeclDb::reset();
-        Detail::DeclWrapperStatics::resetDeclOccurrences();
+        resetDeclOccurrences();
     }
 }

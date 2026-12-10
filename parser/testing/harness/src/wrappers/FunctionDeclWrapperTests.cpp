@@ -32,12 +32,26 @@ namespace {
         auto traits              = common(ParserTypes::FUNCTION_KIND_FREE, "long");
         *traits.add_parameters() = parameter("count", "int");
         *traits.add_parameters() = parameter("label", "const char *", "\"result\"");
-        expectProto(*message, expectedFunction("::Outer::Inner::compute", "intconst char *", 0, traits, "/// Function documentation."));
-        const auto id       = functionId("::Outer::Inner::compute", "intconst char *");
+        expectProto(*message, expectedFunction("::Outer::Inner::compute", "(int,const char *)", 0, traits, "/// Function documentation."));
+        const auto id       = functionId("::Outer::Inner::compute", "(int,const char *)");
         const auto resolved = UEMeta::DeclDb::queryDeclIdentity(functions[0]);
         ASSERT_TRUE(std::holds_alternative<UEMeta::Hash>(resolved));
         EXPECT_EQ(std::get<UEMeta::Hash>(resolved), id);
         EXPECT_EQ(UEMeta::DeclDb::queryDecl(id), functions[0]);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, FileScopeAnonymousNamespaceAppearsInNamesAndIds) {
+        const auto functions = parse(R"cpp(namespace {
+            void hidden();
+            template<class T> void hiddenTemplate(T value);
+        })cpp");
+        ASSERT_EQ(functions.size(), 2u);
+        const auto* ordinary = serialize(functions[0]);
+        const auto* templated = serialize(functions[1]);
+        expectProto(ordinary->metadata(), metadata("(anonymous namespace)::hidden", functionId("(anonymous namespace)::hidden"), 0));
+        expectProto(templated->metadata(),
+                    metadata("(anonymous namespace)::hiddenTemplate",
+                             functionId("(anonymous namespace)::hiddenTemplate", "(@0)<typename> -> void"), 1));
     }
 
     TEST_F(FunctionDeclWrapperTest, DistinguishesStorageClassesIncludingCLinkageDeclarations) {
@@ -60,7 +74,7 @@ namespace {
         for (std::size_t index = 0; index < functions.size(); ++index) {
             SCOPED_TRACE(names[index]);
             expectProto(*serialize(functions[index]),
-                        expectedFunction(names[index], "", index, common(ParserTypes::FUNCTION_KIND_FREE, "void", storage[index])));
+                        expectedFunction(names[index], "()", index, common(ParserTypes::FUNCTION_KIND_FREE, "void", storage[index])));
         }
     }
 
@@ -74,7 +88,7 @@ namespace {
             SCOPED_TRACE(names[index]);
             auto traits = common(ParserTypes::FUNCTION_KIND_FREE, "int", ParserTypes::FUN_VAR_STORAGE_CLASS_UNSPECIFIED, kinds[index]);
             *traits.mutable_inline_definition() = versioned<ParserTypes::VersionedString>("{\n    return " + std::to_string(index + 1) + ";\n}\n");
-            expectProto(*serialize(functions[index]), expectedFunction(names[index], "", index, traits));
+            expectProto(*serialize(functions[index]), expectedFunction(names[index], "()", index, traits));
         }
     }
 
@@ -82,6 +96,7 @@ namespace {
         const auto functions = parse("int redeclared(int value = 4); int redeclared(int renamed) { return renamed + 1; }");
         ASSERT_EQ(functions.size(), 2u);
         const auto* prototype                = serialize(functions[0]);
+        // Normal traversal defers this prototype; direct wrappers must also share its definition's identity.
         const auto* definition               = serialize(functions[1]);
         auto        declaration_traits       = common(ParserTypes::FUNCTION_KIND_FREE, "int");
         *declaration_traits.add_parameters() = parameter("value", "int", "4");
@@ -90,11 +105,37 @@ namespace {
         *definition_traits.add_parameters()            = parameter("renamed", "int", "4");
         *definition_traits.mutable_inline_definition() = versioned<ParserTypes::VersionedString>("{\n    return renamed + 1;\n}\n");
         expectProto(definition->common(), definition_traits);
-        expectId(prototype->metadata().decl_id(), functionId("::redeclared", "int"));
-        expectId(definition->metadata().decl_id(), functionId("::redeclared", "int"));
+        expectId(prototype->metadata().decl_id(), functionId("::redeclared", "(int)"));
+        expectId(definition->metadata().decl_id(), functionId("::redeclared", "(int)"));
         const auto reference = UEMeta::DeclDb::queryDeclIdentity(functions[0]);
         ASSERT_TRUE(std::holds_alternative<UEMeta::Hash>(reference));
-        EXPECT_EQ(std::get<UEMeta::Hash>(reference), functionId("::redeclared", "int"));
+        EXPECT_EQ(std::get<UEMeta::Hash>(reference), functionId("::redeclared", "(int)"));
+    }
+
+    TEST_F(FunctionDeclWrapperTest, RenamedTemplateParametersShareIdentityAndPreserveOccurrences) {
+        const auto functions = parse(R"cpp(
+            template<typename B, typename T0>
+            void fn(B a, T0 b);
+
+            template<typename A, typename B>
+            void fn(A a, B b);
+        )cpp");
+        ASSERT_EQ(functions.size(), 2u);
+        ASSERT_NE(functions[0], functions[1]);
+        ASSERT_EQ(functions[0]->getCanonicalDecl(), functions[1]->getCanonicalDecl());
+        const auto* first  = serialize(functions[0]);
+        const auto* second = serialize(functions[1]);
+        const auto id = functionId("::fn", "(@0,@1)<typename,typename> -> void");
+        expectProto(first->metadata(), metadata("::fn", id, 0));
+        expectProto(second->metadata(), metadata("::fn", id, 1));
+        expectVersioned(first->common().parameters(0).type_ref().type_name(), "B");
+        expectVersioned(second->common().parameters(0).type_ref().type_name(), "A");
+        for (const auto* function : functions) {
+            const auto resolved = UEMeta::DeclDb::queryDeclIdentity(function);
+            ASSERT_TRUE(std::holds_alternative<UEMeta::Hash>(resolved));
+            EXPECT_EQ(std::get<UEMeta::Hash>(resolved), id);
+        }
+        EXPECT_EQ(UEMeta::DeclDb::queryDecl(id), functions[0]);
     }
 
     TEST_F(FunctionDeclWrapperTest, IdentityIgnoresReturnTypeNamesDefaultsStorageAndBodiesButDistinguishesOverloadsAndScopes) {
@@ -104,12 +145,55 @@ namespace {
         const auto other    = parse("namespace Other { int stable(int value); }");
         for (const auto* group : {&first, &changed, &overload, &other})
             ASSERT_EQ(group->size(), 1u);
-        expectId(serialize(first[0])->metadata().decl_id(), functionId("::N::stable", "int"));
-        expectId(serialize(changed[0])->metadata().decl_id(), functionId("::N::stable", "int"));
-        expectId(serialize(overload[0])->metadata().decl_id(), functionId("::N::stable", "long"));
-        expectId(serialize(other[0])->metadata().decl_id(), functionId("::Other::stable", "int"));
-        EXPECT_NE(functionId("::N::stable", "int"), functionId("::N::stable", "long"));
-        EXPECT_NE(functionId("::N::stable", "int"), functionId("::Other::stable", "int"));
+        expectId(serialize(first[0])->metadata().decl_id(), functionId("::N::stable", "(int)"));
+        UEMeta::DeclDb::reset(); // Compare independent source variants with the same identity.
+        expectId(serialize(changed[0])->metadata().decl_id(), functionId("::N::stable", "(int)"));
+        expectId(serialize(overload[0])->metadata().decl_id(), functionId("::N::stable", "(long)"));
+        expectId(serialize(other[0])->metadata().decl_id(), functionId("::Other::stable", "(int)"));
+        EXPECT_NE(functionId("::N::stable", "(int)"), functionId("::N::stable", "(long)"));
+        EXPECT_NE(functionId("::N::stable", "(int)"), functionId("::Other::stable", "(int)"));
+    }
+
+    TEST_F(FunctionDeclWrapperTest, HashSpellingsAreRegisteredOnEntry) {
+        const auto functions = parse("template<class Unused, class... Pack> requires (sizeof...(Pack) > 0) void check();");
+        ASSERT_EQ(functions.size(), 1u);
+        const auto* params = functions.front()->getDescribedFunctionTemplate()->getTemplateParameters();
+        UEMeta::TemplateHashPrinter printer(functions.front());
+        const auto& spellings = printer.getTemplateContext().getSpellings();
+        const UEMeta::TemplateContext::Spellings expected{{params->getParam(0), "@0"}, {params->getParam(1), "@1"}};
+        EXPECT_EQ(spellings, expected);
+
+        std::string constraint;
+        llvm::raw_string_ostream os{constraint};
+        printer.printExpression(os, params->getRequiresClause());
+        EXPECT_EQ(constraint, "(sizeof...(@1) > 0)");
+        EXPECT_EQ(spellings, expected);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, ArgumentBoundariesDistinguishOtherwiseIdenticalHashInputs) {
+        const auto functions = parse(R"cpp(
+            template<class T, class TT> void select(T, TT);
+            template<class T, class TT> void select(TT, T);
+        )cpp");
+        ASSERT_EQ(functions.size(), 2u);
+        const auto* first  = serialize(functions[0]);
+        const auto* second = serialize(functions[1]);
+        expectId(first->metadata().decl_id(), functionId("::select", "(@0,@1)<typename,typename> -> void"));
+        expectId(second->metadata().decl_id(), functionId("::select", "(@1,@0)<typename,typename> -> void"));
+        EXPECT_NE(UEMeta::Hash{first->metadata().decl_id()}, UEMeta::Hash{second->metadata().decl_id()});
+    }
+
+    TEST_F(FunctionDeclWrapperTest, RenamingANonTypeParameterPreservesQualifiedTypeArguments) {
+        const auto functions = parse(R"cpp(
+            struct Count {};
+            template<class, int> struct Buffer {};
+            template<int Count> void select(Buffer<::Count, Count>);
+            template<int Length> void select(Buffer<::Count, Length>);
+        )cpp");
+        ASSERT_EQ(functions.size(), 2u);
+        const auto* first = serialize(functions[0]);
+        const auto* second = serialize(functions[1]);
+        expectId(second->metadata().decl_id(), UEMeta::Hash{first->metadata().decl_id()});
     }
 
     TEST_F(FunctionDeclWrapperTest, UnnamedAndAdjustedParametersPreserveOrderAndQualifiers) {
@@ -158,21 +242,46 @@ namespace {
         *traits.mutable_is_friend()         = boolean(true);
         *traits.add_parameters()            = parameter("x", "int");
         *traits.mutable_inline_definition() = versioned<ParserTypes::VersionedString>("{\n    return x;\n}\n");
-        expectProto(*serialize(functions[0]), expectedFunction("::N::friend_function", "int", 0, traits));
+        expectProto(*serialize(functions[0]), expectedFunction("::N::friend_function", "(int)", 0, traits));
+    }
+
+    TEST_F(FunctionDeclWrapperTest, DependentHiddenFriendPrototypesDoNotClaimNamespaceIdentities) {
+        const auto functions = parse(R"cpp(
+            template<class T> struct First {
+                template<class U> friend U make(U);
+                friend int hidden(First) { return 1; }
+            };
+            template<class T> struct Second {
+                template<class U> friend U make(U);
+            };
+            template<class U> U make(U value) { return value; }
+        )cpp");
+        ASSERT_EQ(functions.size(), 4u);
+        for (const auto* candidate : {functions[0], functions[2]}) {
+            ASSERT_EQ(candidate->getFriendObjectKind(), clang::Decl::FOK_Undeclared);
+            ASSERT_EQ(candidate->getDefinition(), nullptr);
+        }
+        for (auto* function : functions)
+            UEMeta::DeclDb::serializeIfNeeded(function);
+
+        expectUnregistered(functions[0]);
+        expectUnregistered(functions[2]);
+        EXPECT_TRUE(std::holds_alternative<UEMeta::Hash>(UEMeta::DeclDb::queryDeclIdentity(functions[1])));
+        EXPECT_EQ(UEMeta::DeclDb::queryDecl(functionId("::make", "(@0)<typename> -> @0")), functions[3]);
     }
 
     TEST_F(FunctionDeclWrapperTest, DeletedFreeFunctionsAndDefaultedFriendComparisonsRetainDefinitionKind) {
         const auto functions = parse("void removed(int) = delete; struct Equal { friend bool operator==(const Equal&, const Equal&) = default; };");
         ASSERT_EQ(functions.size(), 2u);
         auto deleted = common();
-        deleted.set_definition_kind(ParserTypes::FUNCTION_DEFINITION_DELETED);
+        *deleted.mutable_definition_kind() = versioned<ParserTypes::VersionedFunctionDefinitionKind>(ParserTypes::FUNCTION_DEFINITION_DELETED);
         *deleted.add_parameters() = parameter("", "int");
         expectProto(serialize(functions[0])->common(), deleted);
         const auto* comparison = serialize(functions[1]);
         expectMetadata(comparison->metadata(), "::operator==");
         auto traits = common(ParserTypes::FUNCTION_KIND_FREE, "bool", ParserTypes::FUN_VAR_STORAGE_CLASS_UNSPECIFIED,
                              ParserTypes::CONSTANT_EVALUATION_CONSTEXPR);
-        traits.set_definition_kind(ParserTypes::FUNCTION_DEFINITION_DEFAULTED);
+        *traits.mutable_definition_kind() = versioned<ParserTypes::VersionedFunctionDefinitionKind>(ParserTypes::FUNCTION_DEFINITION_DEFAULTED);
         *traits.mutable_is_friend() = boolean(true);
         for (int index = 0; index < 2; ++index) {
             auto* argument = traits.add_parameters();
@@ -205,7 +314,7 @@ namespace {
         *traits.add_parameters() = parameter("operator+", "int");
         const auto* message      = serialize(functions[0]);
         expectProto(message->common(), traits);
-        expectId(message->metadata().decl_id(), functionId("::synthesized", "int"));
+        expectId(message->metadata().decl_id(), functionId("::synthesized", "(int)"));
     }
 
     TEST_F(FunctionDeclWrapperTest, PrimaryTemplatePreservesParametersDefaultsAndDependentFunctionTypes) {
@@ -227,13 +336,136 @@ namespace {
         )pb");
         const auto* message                = serialize(functions[0]);
         expectProto(message->common(), traits);
-        expectId(message->metadata().decl_id(), functionId("::select", "T<typenameint>"));
+        expectId(message->metadata().decl_id(), functionId("::select", "(@0)<typename,int> -> @0"));
+    }
+
+    TEST_F(FunctionDeclWrapperTest, DependentReturnTypesDistinguishOverloadsAndNormalizeRedeclarations) {
+        const std::string types = R"cpp(
+            template<class T, class U> constexpr bool Matches = sizeof(T) == sizeof(U);
+            template<bool, class R> struct EnableIf {};
+            template<class R> struct EnableIf<true, R> { using Type = R; };
+            template<bool Condition, class R> using EnableIfT = typename EnableIf<Condition, R>::Type;
+        )cpp";
+        const auto functions = parse(types + R"cpp(
+            template<class T, class U>
+            EnableIfT<Matches<typename T::Integer, U>, bool> select(T&, U&);
+            template<class T, class U>
+            EnableIfT<Matches<typename T::Real, U>, bool> select(T&, U&);
+            template<class Value, class Other>
+            typename EnableIf<Matches<typename Value::Integer, Other>, bool>::Type select(Value&, Other&);
+        )cpp");
+        ASSERT_EQ(functions.size(), 3u);
+        ASSERT_EQ(functions[0]->getCanonicalDecl(), functions[2]->getCanonicalDecl());
+        const UEMeta::Hash first{serialize(functions[0])->metadata().decl_id()};
+        const UEMeta::Hash second{serialize(functions[1])->metadata().decl_id()};
+        EXPECT_NE(first, second);
+        expectId(serialize(functions[2])->metadata().decl_id(), first);
+        EXPECT_EQ(UEMeta::DeclDb::queryDecl(first), functions[0]);
+        EXPECT_EQ(UEMeta::DeclDb::queryDecl(second), functions[1]);
+
+        UEMeta::DeclDb::reset();
+        const auto renamed = parse(types + R"cpp(
+            template<class Value, class Other>
+            typename EnableIf<Matches<typename Value::Integer, Other>, bool>::Type select(Value&, Other&);
+        )cpp");
+        ASSERT_EQ(renamed.size(), 1u);
+        expectId(serialize(renamed[0])->metadata().decl_id(), first);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, ConcreteReturnTypesDistinguishTemplatesAndTheirSpecializations) {
+        const auto functions = parse(R"cpp(
+            using Result = long;
+            template<class T> Result select(T);
+            template<class T> bool select(T);
+            template<> long select<int>(int);
+            template<> bool select<int>(int);
+        )cpp");
+        ASSERT_EQ(functions.size(), 4u);
+        const auto long_id = functionId("::select", "(@0)<typename> -> long");
+        const auto bool_id = functionId("::select", "(@0)<typename> -> bool");
+        expectId(serialize(functions[0])->metadata().decl_id(), long_id);
+        expectId(serialize(functions[1])->metadata().decl_id(), bool_id);
+        const auto* long_specialization = serialize(functions[2]);
+        const auto* bool_specialization = serialize(functions[3]);
+        expectId(long_specialization->metadata().decl_id(), functionId("::select", "(int)<int> -> long"));
+        expectId(bool_specialization->metadata().decl_id(), functionId("::select", "(int)<int> -> bool"));
+        expectId(long_specialization->common().template_details().primary_template_decl_id().decl_id(), long_id);
+        expectId(bool_specialization->common().template_details().primary_template_decl_id().decl_id(), bool_id);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, ConceptConstraintsDistinguishOverloadsAndLeaveUnconstrainedParametersAbsent) {
+        const auto functions = parse(R"cpp(
+            template<class T> concept Small = sizeof(T) <= 4;
+            template<class T> concept Large = sizeof(T) > 4;
+            template<Small T> void choose(T);
+            template<Large T> void choose(T);
+            template<class T> void choose(T);
+        )cpp");
+        ASSERT_EQ(functions.size(), 3u);
+        const auto* small = serialize(functions[0]);
+        const auto* large = serialize(functions[1]);
+        const auto* plain = serialize(functions[2]);
+        EXPECT_EQ(small->common().template_details().parameters(0).constraint(), "Small");
+        EXPECT_EQ(large->common().template_details().parameters(0).constraint(), "Large");
+        EXPECT_FALSE(plain->common().template_details().parameters(0).has_constraint());
+        EXPECT_FALSE(small->common().template_details().has_requirement());
+        EXPECT_NE(small->metadata().decl_id().SerializeAsString(), large->metadata().decl_id().SerializeAsString());
+        EXPECT_NE(small->metadata().decl_id().SerializeAsString(), plain->metadata().decl_id().SerializeAsString());
+        expectId(plain->metadata().decl_id(), functionId("::choose", "(@0)<typename> -> void"));
+    }
+
+    TEST_F(FunctionDeclWrapperTest, ConceptConstraintsPreserveArgumentsPacksNestedParametersAndConstrainedAuto) {
+        const auto functions = parse(R"cpp(
+            namespace N {
+                template<class T> concept Any = true;
+                template<class T, class U> concept Fits = sizeof(T) <= sizeof(U);
+            }
+            template<template<N::Fits<int> U> class Container, N::Any auto Value, N::Any... Ts> void nested();
+            void abbreviated(N::Fits<int> auto value);
+            template<N::Any<> auto Value> void explicit_arguments();
+        )cpp");
+        ASSERT_EQ(functions.size(), 3u);
+        const auto& details = serialize(functions[0])->common().template_details();
+        ASSERT_EQ(details.parameters_size(), 3);
+        ASSERT_EQ(details.parameters(0).parameters_size(), 1);
+        EXPECT_FALSE(details.parameters(0).has_constraint());
+        EXPECT_EQ(details.parameters(0).parameters(0).constraint(), "N::Fits<int>");
+        EXPECT_EQ(details.parameters(1).constraint(), "N::Any");
+        EXPECT_EQ(details.parameters(2).constraint(), "N::Any");
+        EXPECT_TRUE(details.parameters(2).is_parameter_pack());
+        const auto& abbreviated = serialize(functions[1])->common().template_details();
+        ASSERT_EQ(abbreviated.parameters_size(), 1);
+        EXPECT_EQ(abbreviated.parameters(0).constraint(), "N::Fits<int>");
+        EXPECT_EQ(serialize(functions[2])->common().template_details().parameters(0).constraint(), "N::Any<>");
+    }
+
+    TEST_F(FunctionDeclWrapperTest, RequiresClausesPreserveHeadTrailingAndCombinedExpressionsAndDistinguishOverloads) {
+        const auto functions = parse(R"cpp(
+            template<class T> concept Small = sizeof(T) <= 4;
+            template<class T> concept Large = sizeof(T) > 4;
+            template<class T> requires Small<T> void choose(T);
+            template<class T> requires Large<T> void choose(T);
+            template<class T> void trailing(T) requires Small<T>;
+            template<class T> requires Small<T> || Large<T> void both(T) requires Large<T>;
+            template<class T> void expression(T) requires requires(T value) { value + value; };
+        )cpp");
+        ASSERT_EQ(functions.size(), 5u);
+        const auto* small = serialize(functions[0]);
+        const auto* large = serialize(functions[1]);
+        EXPECT_EQ(small->common().template_details().requirement(), "Small<T>");
+        EXPECT_EQ(large->common().template_details().requirement(), "Large<T>");
+        EXPECT_NE(small->metadata().decl_id().SerializeAsString(), large->metadata().decl_id().SerializeAsString());
+        EXPECT_EQ(serialize(functions[2])->common().template_details().requirement(), "Small<T>");
+        EXPECT_EQ(serialize(functions[3])->common().template_details().requirement(), "(Small<T> || Large<T>) && (Large<T>)");
+        const auto& expression = serialize(functions[4])->common().template_details().requirement();
+        EXPECT_NE(expression.find("requires (T value)"), std::string::npos);
+        EXPECT_NE(expression.find("value + value;"), std::string::npos);
     }
 
     TEST_F(FunctionDeclWrapperTest, ExplicitSpecializationReferencesItsPrimaryAndIncludesConcreteArgumentsInIdentity) {
         const auto functions = parse("template<class T, int N> T select(T value); template<> int select<int, 2>(int value);");
         ASSERT_EQ(functions.size(), 2u);
-        const auto primary_id = functionId("::select", "T<typenameint>");
+        const auto primary_id = functionId("::select", "(@0)<typename,int> -> @0");
         expectId(serialize(functions[0])->metadata().decl_id(), primary_id);
         auto traits                        = common(ParserTypes::FUNCTION_KIND_FREE, "int");
         *traits.add_parameters()           = parameter("value", "int");
@@ -252,7 +484,7 @@ namespace {
         primary_id.putProtoHash(traits.mutable_template_details()->mutable_primary_template_decl_id()->mutable_decl_id());
         const auto* message = serialize(functions[1]);
         expectProto(message->common(), traits);
-        expectId(message->metadata().decl_id(), functionId("::select", "int<int2>"));
+        expectId(message->metadata().decl_id(), functionId("::select", "(int)<int,2> -> int"));
     }
 
     TEST_F(FunctionDeclWrapperTest, SpecializationWithoutRegisteredPrimaryDoesNotInventAReference) {
@@ -277,11 +509,12 @@ namespace {
         }; template<> void Owner::choose<int>(int);)cpp");
         ASSERT_EQ(functions.size(), 8u);
         const std::vector<std::string> names{"Owner", "~Owner", "operator bool", "create", "cv", "move", "choose", "choose"};
-        const std::vector<std::string> signatures{"", "", " const", "", " const volatile &", " &&", "T<typename>", "int<int>"};
+        const std::vector<std::string> signatures{
+            "()", "()", "() const", "()", "() const volatile &", "() &&", "(@0)<typename> -> void", "(int)<int> -> void"};
         for (std::size_t index = 0; index < functions.size(); ++index) {
             SCOPED_TRACE(index);
             auto traits = common(ParserTypes::FUNCTION_KIND_MEMBER);
-            traits.set_definition_kind(ParserTypes::FUNCTION_DEFINITION_NORMAL);
+            *traits.mutable_definition_kind() = versioned<ParserTypes::VersionedFunctionDefinitionKind>(ParserTypes::FUNCTION_DEFINITION_NORMAL);
             if (index < 2) {
                 traits.set_kind(index == 0 ? ParserTypes::FUNCTION_KIND_CONSTRUCTOR : ParserTypes::FUNCTION_KIND_DESTRUCTOR);
                 traits.clear_return_type();
@@ -332,7 +565,7 @@ namespace {
         ASSERT_FALSE(functions.empty());
         auto* primary = functions[0]->getDescribedFunctionTemplate();
         ASSERT_NE(primary, nullptr);
-        const auto primary_id = functionId("::twice", "T<typename>");
+        const auto primary_id = functionId("::twice", "(@0)<typename> -> @0");
         expectId(serialize(functions[0])->metadata().decl_id(), primary_id);
         int count = 0;
         for (auto* specialization : primary->specializations()) {
@@ -357,7 +590,7 @@ namespace {
             *argument->mutable_type() = builtin(type);
             const auto* message       = serialize(specialization);
             expectProto(message->common(), traits);
-            expectId(message->metadata().decl_id(), functionId("::twice", type + "<" + type + ">"));
+            expectId(message->metadata().decl_id(), functionId("::twice", "(" + type + ")<" + type + "> -> " + type));
             ++count;
         }
         EXPECT_EQ(count, 3);
@@ -377,7 +610,7 @@ namespace {
         traits.mutable_return_type()->clear_is_builtin_or_template();
         *traits.mutable_return_type()->mutable_forward_decl_index() = versioned<ParserTypes::VersionedUint64>(0);
         traits.mutable_parameters(0)->mutable_type_ref()->set_forward_decl_index(0);
-        expectProto(*serialize(functions[0]), expectedFunction("::forward", "::Node &", 1, traits));
+        expectProto(*serialize(functions[0]), expectedFunction("::forward", "(::Node &)", 1, traits));
     }
 
     TEST_F(FunctionDeclWrapperTest, StaticAndMemberToFileWriteOnlyFunctionFilesWithoutReadingThemBack) {

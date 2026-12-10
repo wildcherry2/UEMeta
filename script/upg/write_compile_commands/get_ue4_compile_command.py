@@ -1,0 +1,58 @@
+import re
+from pathlib import Path, PureWindowsPath
+from subprocess import list2cmdline
+from xml.etree import ElementTree
+
+
+def get_ue4_compile_command(minor: int, unreal_repo: Path, uproject: Path, platform: str,
+                            config: str) -> dict[str, str]:
+    source = uproject.parent / "Source/MetadataHarness/MetadataAnalysis.cpp"
+    directory = unreal_repo / "Engine/Source"
+    if minor <= 12:
+        build_root = unreal_repo / "Engine/Intermediate/Build"
+        args, directory = read_xge_command(build_root, source.name, directory, platform, config)
+    else:
+        build_root = uproject.parent / "Intermediate/Build" / platform
+        candidates = [path for path in build_root.rglob(f"{source.name}.obj.response")
+                      if config.casefold() in {part.casefold() for part in path.relative_to(build_root).parts}]
+        if not candidates:
+            raise FileNotFoundError(f"No {config} compiler response file for {source.name} under {build_root}")
+        response = max(candidates, key=lambda path: path.stat().st_mtime_ns)
+        options = [line.strip() for line in response.read_text(encoding="utf-8-sig").splitlines()]
+        if any(option.startswith("/Yu") for option in options):
+            # Pass forced includes to the frontend so the driver cannot pick up an adjacent MSVC .pch.
+            options = [f"-Xclang -include -Xclang {option[3:].lstrip()}" if option.startswith("/FI") else option
+                       for option in options if not option.startswith(("/Yu", "/Fp"))]
+        args = " ".join(options)
+        if not args.strip():
+            raise ValueError(f"Empty compiler response file at {response}")
+
+    return {"file": str(source.resolve()), "command": f"clang-cl.exe {args}",
+            "directory": str(directory.resolve())}
+
+
+def read_xge_command(build_root: Path, source_name: str, default_directory: Path, platform: str,
+                     config: str) -> tuple[str, Path]:
+    exports = sorted(build_root.glob("UBTExport.*.xge.xml"), key=lambda path: path.stat().st_mtime_ns,
+                     reverse=True)
+    for export in exports:
+        graph = ElementTree.parse(export)
+        task = graph.find(f".//Task[@Caption='{source_name}']")
+        if task is None:
+            continue
+        tool_name = task.get("Tool")
+        tool = graph.find(f".//Tool[@Name='{tool_name}']")
+        if tool is None or not (args := tool.get("Params", "").strip()):
+            raise ValueError(f"No compiler arguments for {source_name} in {export}")
+        if output := re.search(r'(?:^|\s)/Fo(?:"([^"]+)"|(\S+))', args, re.IGNORECASE):
+            parts = {part.casefold() for part in PureWindowsPath(output[1] or output[2]).parts}
+            if not {platform.casefold(), config.casefold()} <= parts:
+                continue
+        include = next((var.get("Value", "") for var in graph.findall(".//Variable")
+                        if var.get("Name", "").casefold() == "include"), "")
+        if include:
+            include_paths = dict.fromkeys(path for path in include.split(";") if path)
+            args += " " + list2cmdline([f"/imsvc{path}" for path in include_paths])
+        working_dir = task.get("WorkingDir")
+        return args, Path(working_dir) if working_dir else default_directory
+    raise FileNotFoundError(f"No {platform} {config} XGE export contains {source_name} under {build_root}")

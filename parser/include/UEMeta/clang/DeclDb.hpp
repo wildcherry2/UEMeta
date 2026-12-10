@@ -1,7 +1,8 @@
 #pragma once
 #include <variant>
+#include <optional>
 
-#include "UEMeta/utility/DeclUtility.hpp"
+#include "UEMeta/clang/DeclUtility.hpp"
 #include "absl/container/flat_hash_map.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
@@ -14,7 +15,9 @@ namespace UEMeta {
     public:
         using QueryResult = std::variant<Hash, uint64_t, bool, llvm::StringRef, std::monostate>;
 
-        // DeclWrappers call this to bind a themselves to a Hash globally
+        // DeclWrappers call this to bind themselves to a Hash globally.
+        // Redeclarations share one identity through their canonical declaration; each registered node is marked visited.
+        // Throws DeclException if that identity's hash changes or the hash is already bound to an unrelated declaration.
         static void addDeclIdentity(const clang::Decl* decl, const Hash& hash);
 
         // returns Hash if the decl is mapped to a full declaration with that identity Hash,
@@ -22,11 +25,11 @@ namespace UEMeta {
         // uint64_t if the decl otherwise has a forward declaration, then this is the occurrence index of the latest forward declaration,
         // or false if it's not mapped to anything
         // monostate is returned on exception
-        // Function redeclarations resolve to their definition when available.
+        // Redeclarations share registered identities. Function and variable forward occurrences resolve through their definition when available.
         // A registered definition's identity takes precedence over its forward-declaration history.
         static QueryResult queryDeclIdentity(const clang::Decl* decl);
 
-        // Returns the Decl* associated with the Hash, or nullptr if no such Decl exists.
+        // Returns the first registered Decl* associated with the Hash, or nullptr if no such Decl exists.
         static const clang::Decl* queryDecl(const Hash& hash);
 
         // Query the declaration referenced by a type, resolving aliases and peeling pointers,
@@ -53,12 +56,22 @@ namespace UEMeta {
         static void serializeIfNeeded(clang::VarDecl* decl);
         static void serializeIfNeeded(clang::RecordDecl* decl);
         static void serializeIfNeeded(clang::FunctionDecl* decl);
-        static void serializeIfNeeded(clang::NamespaceDecl* decl); // for unreal extensions; effectively disabled in repl
 
-        // Adds a forward occurrence keyed by the given record, enum or function definition.
+        // Adds a forward occurrence keyed by the given record, enum, function or variable definition.
         // Throws if for_decl is null, another declaration kind, or not a definition.
         // Does not add for_decl to the visited decls list, nor does it require that for_decl has been encountered/serialized already.
         static void addForwardDeclaration(clang::Decl* for_decl);
+
+        // Carry the current scope to a declaration the AST visitor will serialize separately.
+        //
+        //     template<class T> struct Owner { struct Nested; };
+        //     template<class U> struct Owner<U>::Nested {};
+        //
+        // The owner saves its context under the pointer to Nested's definition so the
+        // definition hashes as ::Owner<@0>::Nested even though it spells T as U.
+        // serialize() looks up that exact pointer when it constructs the wrapper.
+        // It consumes the saved context on a hit and uses a fresh context otherwise.
+        static void deferTemplateContext(const clang::Decl* decl, const TemplateContext& enclosing);
 
         // Marks a top-level output candidate as visited, preventing duplicate serialization.
         // Wrappers use this for candidates they consume, such as nested records and enums;
@@ -76,7 +89,7 @@ namespace UEMeta {
     private:
         DeclDb() = default;
 
-        // maps non-forward, non-alias declarations to their serialized identity
+        // Maps canonical declarations to their serialized identity, shared by all redeclarations.
         static llvm::DenseMap<const clang::Decl*, Hash> decl_to_identity_map;
 
         static absl::flat_hash_map<Hash, const clang::Decl*> identity_to_decl_map;

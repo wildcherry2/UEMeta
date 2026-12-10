@@ -1,8 +1,10 @@
 #include "UEMeta/clang/wrappers/VarDeclWrapper.hpp"
 #include "UEMeta/clang/DeclDb.hpp"
+#include "UEMeta/clang/DeclUtility.hpp"
 #include "UEMeta/clang/wrappers/EnumDeclWrapper.hpp"
 #include "UEMeta/clang/wrappers/RecordDeclWrapper.hpp"
-#include "UEMeta/utility/DeclException.hpp"
+#include "UEMeta/clang/Exception.hpp"
+#include "UEMeta/utility/Serializer.hpp"
 #include "clang/AST/DeclTemplate.h"
 
 ParserTypes::TLGlobalVariableDeclaration* UEMeta::VarDeclWrapper::toIntermediateRepresentation() const {
@@ -10,7 +12,11 @@ ParserTypes::TLGlobalVariableDeclaration* UEMeta::VarDeclWrapper::toIntermediate
     const std::string fqn     = computeFQN();
 
     // takes care of DeclarationMetadata, TemplateDetails, and type_ref
-    putMetadata(out_msg->mutable_metadata(), true, fqn, computeDeclIdWithTemplateDetailsAndType(fqn, out_msg));
+    const Hash decl_id = computeDeclIdWithTemplateDetailsAndType(fqn, out_msg);
+    putMetadata(out_msg->mutable_metadata(), true, fqn, decl_id);
+    if (!decl->isCXXClassMember()) {
+        DeclDb::addDeclIdentity(decl, decl_id);
+    }
 
     setVersioned(out_msg->mutable_storage_class(), decl->getTLSKind() != clang::VarDecl::TLS_None ? ParserTypes::VAR_STORAGE_CLASS_THREAD_LOCAL
                                                    : decl->getStorageClass() == clang::SC_Static  ? ParserTypes::VAR_STORAGE_CLASS_STATIC
@@ -25,7 +31,7 @@ ParserTypes::TLGlobalVariableDeclaration* UEMeta::VarDeclWrapper::toIntermediate
     if (const auto* initializer = decl->getInit()) {
         std::string              out;
         llvm::raw_string_ostream os(out);
-        initializer->printPretty(os, nullptr, getASTContext().getPrintingPolicy());
+        initializer->printPretty(os, nullptr, getPrintingPolicyForDependence(initializer->isInstantiationDependent()));
         setVersionedString(out_msg->mutable_default_value(), out);
     }
 
@@ -35,17 +41,17 @@ ParserTypes::TLGlobalVariableDeclaration* UEMeta::VarDeclWrapper::toIntermediate
 void UEMeta::VarDeclWrapper::toFile() const { return toFile(toIntermediateRepresentation(), arena); }
 
 void UEMeta::VarDeclWrapper::toFile(const ParserTypes::TLGlobalVariableDeclaration* ir, const std::shared_ptr<google::protobuf::Arena>& arena) {
-    saveToFile(ir, arena);
+    Serializer::getSerializer().saveToFile(ir, arena);
 }
 
 void UEMeta::VarDeclWrapper::toString(const ParserTypes::TLGlobalVariableDeclaration* ir, std::string& out) {
-    saveToString(ir, out);
+    Serializer::getSerializer().saveToString(ir, out);
 }
 
 std::string UEMeta::VarDeclWrapper::computeFQN() const {
     std::string              out{};
     llvm::raw_string_ostream os{out};
-    putContextFQN(os);
+    putContextFQN(os, decl);
     decl->printName(os);
     return out;
 }
@@ -53,7 +59,14 @@ std::string UEMeta::VarDeclWrapper::computeFQN() const {
 UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(std::string_view                          fqn,
                                                                              ParserTypes::TLGlobalVariableDeclaration* p_msg) const {
     boost::hash2::xxh3_128 hasher;
-    hasher.update(fqn.data(), fqn.size());
+    std::string hash_fqn(fqn);
+    if (template_hash.hasTemplateParameters() && !decl->getDeclContext()->isFileContext()) {
+        hash_fqn.clear();
+        llvm::raw_string_ostream os{hash_fqn};
+        template_hash.printContext(os, decl);
+        decl->printName(os);
+    }
+    hasher.update(hash_fqn.data(), hash_fqn.size());
 
     const clang::VarTemplateDecl* described_template     = decl->getDescribedVarTemplate();
     const auto*                   specialization         = llvm::dyn_cast<clang::VarTemplateSpecializationDecl>(decl);
@@ -74,7 +87,7 @@ UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(std
             tag && !tag->hasNameForLinkage() && tag->isEmbeddedInDeclarator() && !tag->isFreeStanding()) {
             if (auto* record = llvm::dyn_cast_or_null<clang::RecordDecl>(tag->getDefinition())) {
                 DeclDb::addDeclarationAsVisited(record);
-                const auto  result = RecordDeclWrapper(record, arena).toIntermediateRepresentation();
+            const auto  result = RecordDeclWrapper(record, arena, getTemplateContext()).toIntermediateRepresentation();
                 const auto* nested = std::get_if<ParserTypes::TLRecordDeclaration*>(&result);
                 if (!nested)
                     throw DeclException(decl, "An embedded anonymous record did not produce a record!");
@@ -82,7 +95,7 @@ UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(std
             }
             else if (auto* enumeration = llvm::dyn_cast_or_null<clang::EnumDecl>(tag->getDefinition())) {
                 DeclDb::addDeclarationAsVisited(enumeration);
-                const auto  result = EnumDeclWrapper(enumeration, arena).toIntermediateRepresentation();
+            const auto  result = EnumDeclWrapper(enumeration, arena, getTemplateContext()).toIntermediateRepresentation();
                 const auto* nested = std::get_if<ParserTypes::TLEnumDeclaration*>(&result);
                 if (!nested)
                     throw DeclException(decl, "An embedded anonymous enum did not produce an enum!");
@@ -90,12 +103,13 @@ UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(std
             }
         }
 
-        std::string type_name = clang::TypeName::getFullyQualifiedName(declared_type, getASTContext(), getASTContext().getPrintingPolicy(), true);
+        std::string type_name = clang::TypeName::getFullyQualifiedName(declared_type, getASTContext(), getTypePrintingPolicy(declared_type), true);
         if (!type_ref_or_anon->has_anon_record() && !type_ref_or_anon->has_anon_enum()) {
             putTypeRef(type_name, type_query, type_ref_or_anon->mutable_type_ref());
         }
         if (described_template || specialization) [[unlikely]] {
-            hasher.update(type_name.data(), type_name.size());
+            const auto hash_type = template_hash.getTypeHash(declared_type);
+            hasher.update(hash_type.data(), hash_type.size());
         }
     }
 
@@ -105,23 +119,10 @@ UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(std
     const clang::TemplateArgumentList*  specialization_args = specialization ? &specialization->getTemplateArgs() : nullptr;
 
     if (declared_params || specialization_args) [[unlikely]] {
-        std::vector<AnyString>    out;
         const DeclDb::QueryResult resolved_primary_template =
             specialization ? DeclDb::queryDeclIdentity(specialization->getSpecializedTemplate()->getTemplatedDecl()) : DeclDb::QueryResult{false};
 
-        putTemplateDetails(declared_params, p_msg->mutable_template_details(), specialization_args, resolved_primary_template, &out);
-
-        for (AnyString str : out) {
-            if (const auto* ref = get_if<llvm::StringRef>(&str)) {
-                hasher.update(ref->data(), ref->size());
-            }
-            else if (const auto* sv = get_if<std::string_view>(&str)) {
-                hasher.update(sv->data(), sv->size());
-            }
-            else if (const auto* string = get_if<std::string>(&str)) {
-                hasher.update(string->data(), string->size());
-            }
-        }
+        putTemplateDetails(declared_params, p_msg->mutable_template_details(), hasher, specialization_args, resolved_primary_template);
     }
 
     return Hash{hasher};

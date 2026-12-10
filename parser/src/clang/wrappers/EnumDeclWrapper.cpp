@@ -1,7 +1,8 @@
 #include "UEMeta/clang/wrappers/EnumDeclWrapper.hpp"
 
-#include "UEMeta/utility/DeclException.hpp"
-#include "UEMeta/utility/DeclUtility.hpp"
+#include "UEMeta/clang/Exception.hpp"
+#include "UEMeta/clang/DeclUtility.hpp"
+#include "UEMeta/utility/Serializer.hpp"
 #include "boost/hash2/hash_append.hpp"
 #include "boost/hash2/xxh3.hpp"
 #include "clang/AST/QualTypeNames.h"
@@ -23,6 +24,7 @@ UEMeta::EnumDeclWrapper::IntermediateRepresentation UEMeta::EnumDeclWrapper::toI
             const Hash        decl_id = computeDeclId(fqn);
             putMetadata(out_msg->mutable_metadata(), true, fqn, decl_id);
             DeclDb::addDeclIdentity(decl, decl_id);
+            ReflectionDb::registerReflectable(decl, decl_id);
         }
         // A non-null enum integer type has a spelling; missing types were rejected above.
         setVersionedString(out_msg->mutable_underlying_type(), underlying.getAsString());
@@ -41,10 +43,6 @@ UEMeta::EnumDeclWrapper::IntermediateRepresentation UEMeta::EnumDeclWrapper::toI
 
             setVersionedString(p_enumerator->mutable_value(), llvm::toString(enumerator->getInitVal(), 10));
         }
-        std::string_view package = ReflectionDb::registerReflectable(decl);
-        if (!package.empty()) {
-            setVersionedString(out_msg->mutable_reflected_package(), package);
-        }
         return out_msg;
     }
 
@@ -53,7 +51,7 @@ UEMeta::EnumDeclWrapper::IntermediateRepresentation UEMeta::EnumDeclWrapper::toI
     std::string context_fqn;
     {
         llvm::raw_string_ostream os{context_fqn};
-        putContextFQN(os);
+        putContextFQN(os, decl, /*flatten_anonymous_namespace=*/true);
     }
 
     const std::string type_name =
@@ -83,22 +81,22 @@ void UEMeta::EnumDeclWrapper::toFile() const { return toFile(toIntermediateRepre
 void UEMeta::EnumDeclWrapper::toString(const IntermediateRepresentation& ir, std::string& out) {
     if (const auto* vec = std::get_if<std::vector<ParserTypes::TLGlobalVariableDeclaration*>>(&ir)) {
         for (const auto* p_var : *vec) {
-            saveToString(p_var, out);
+            Serializer::getSerializer().saveToString(p_var, out);
         }
     }
     else {
-        saveToString(std::get<ParserTypes::TLEnumDeclaration*>(ir), out);
+        Serializer::getSerializer().saveToString(std::get<ParserTypes::TLEnumDeclaration*>(ir), out);
     }
 }
 
 void UEMeta::EnumDeclWrapper::toFile(IntermediateRepresentation&& ir, const std::shared_ptr<google::protobuf::Arena>& arena) {
     if (const auto* vec = std::get_if<std::vector<ParserTypes::TLGlobalVariableDeclaration*>>(&ir)) {
         for (const auto* p_var : *vec) {
-            saveToFile(p_var, arena);
+            Serializer::getSerializer().saveToFile(p_var, arena);
         }
     }
     else {
-        saveToFile(std::get<ParserTypes::TLEnumDeclaration*>(ir), arena);
+        Serializer::getSerializer().saveToFile(std::get<ParserTypes::TLEnumDeclaration*>(ir), arena);
     }
 }
 
@@ -133,7 +131,7 @@ void UEMeta::EnumDeclWrapper::serializeAsFields(ParserTypes::AccessSpecifier acc
         if (const auto* initializer = enumerator->getInitExpr(); initializer && initializer->isValueDependent()) {
             std::string              out;
             llvm::raw_string_ostream os{out};
-            initializer->printPretty(os, nullptr, getASTContext().getPrintingPolicy());
+            initializer->printPretty(os, nullptr, getPrintingPolicyForDependence(initializer->isInstantiationDependent()));
             setVersionedString(p_field->mutable_default_value(), out);
         }
         else {
@@ -146,7 +144,9 @@ void UEMeta::EnumDeclWrapper::serializeAsFields(ParserTypes::AccessSpecifier acc
 // sensitive
 UEMeta::Hash UEMeta::EnumDeclWrapper::computeDeclId(std::string_view fqn) const {
     boost::hash2::xxh3_128 hasher;
-    boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, fqn);
+    const std::string hash_fqn = template_hash.hasTemplateParameters() ? template_hash.getTypeHash(getASTContext().getCanonicalTagType(decl))
+                                                                      : std::string(fqn);
+    boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, hash_fqn);
     return Hash{hasher};
 }
 
@@ -159,5 +159,5 @@ bool UEMeta::EnumDeclWrapper::computeHasIdentity() const { return decl->hasNameF
 std::string UEMeta::EnumDeclWrapper::computeFQN() const {
     // ASTContext supplies the canonical tag type for a valid EnumDecl.
     const clang::QualType type = getASTContext().getCanonicalTagType(decl);
-    return clang::TypeName::getFullyQualifiedName(type, getASTContext(), getASTContext().getPrintingPolicy(), true);
+    return clang::TypeName::getFullyQualifiedName(type, getASTContext(), getTypePrintingPolicy(type), true);
 }

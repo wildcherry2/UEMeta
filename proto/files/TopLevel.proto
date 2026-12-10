@@ -40,10 +40,6 @@ message TLRecordDeclaration {
   optional VersionedHashList nested_hashes = 7;
   repeated BaseSpecifier bases = 8;
   repeated MemberFunction methods = 9;
-
-  // if present, this record represents an unreal UStruct, UClass, or UInterface
-  // under the /Script/ path.
-  optional VersionedString reflected_package = 10;
 }
 
 // Top-level enum declaration.
@@ -58,14 +54,6 @@ message TLEnumDeclaration {
   optional EnumScope scope = 3;
 
   repeated Enumerator enumerators = 4;
-
-  // if present, this record represents an unreal UEnum
-  // under the /Script/ path.
-  optional VersionedString reflected_package = 10;
-
-  // in some UE4 versions, `UENUM() namespace Alpha { enum Type {a, b, c} }` is a valid way to make a reflected enum named `Alpha` with `Type`'s enumerators.
-  // if this is true, then this is the case, and the reflected name is the namespace name (deducable from slicing the FQN).
-  optional bool reflected_namespace = 11;
 }
 
 // An independently tracked top-level free-function declaration.
@@ -122,6 +110,10 @@ message TemplateDetails {
   // if this is a specialization, this is the type_id of the primary template that this is a specialization of.
   // if this is an instantiation, this is the type_id of the specialization or primary template that this is an instantiation of.
   optional TypeRef primary_template_decl_id = 4;
+
+  // Requirement expression for this template; similar to concepts in TemplateParameter, this contributes to the declaration's or member function's decl_id or func_id,
+  // so when requirements differ between versions, they should be rendered as unique declarations or resolved through post processing during generation.
+  optional string requirement = 5;
 }
 
 // Represents a single template parameter.
@@ -166,6 +158,14 @@ message TemplateParameter {
 
   // nested parameters
   repeated TemplateParameter parameters = 7;
+
+  // Conceptual constraint, like `std::integral` in `template <std::integral T>`
+  // We don't serialize a message for concepts since they aren't useful at runtime and can be difficult to represent in such a way that can matter at runtime; 
+  // overloads with different concepts should be made for different constraint combinations for templated declarations, or they can be resolved through post processing during generation.
+  // So if one version has `template <std::integral T> void fn(T a)` and another has `template <std::floating_point T> void fn(T a)`, two overloads named something like `fn_integral` and `fn_floating_point`
+  // can be made, or you can add special handling for this function to make a new constraint that combines them.
+  // Note that this isn't versioned; it contributes to the member function's or declaration's decl_id or func_id
+  optional string constraint = 8;
 }
 
 // A function owned by a TLRecordDeclaration, including constructors,
@@ -178,21 +178,43 @@ message MemberFunction {
   VersionedBool is_volatile = 4;
   VersionedFunctionVirtualityKind virtuality = 5;
   VersionedBool is_deleted = 6;
-  VersionedUint64 vtable_index = 7;
-  VersionedInt64 vtable_offset = 8;
 
   // the name of the member function; append to the owning record's FQN to get the FQN of this function
   // note the special handling for operators, documented in DeclarationMetadata.qualified_name
-  string name = 9;
+  string name = 7;
 
   // unique ID for this function, formed from the hash of the FQN, template param 'typename' and concrete types, and parameter types
   // effectively, the hash of a platform independent mangled name + template data.
   // This is not in FunctionCommon because global functions have this in their DeclarationMetadata
-  Hash func_id = 10;
+  Hash func_id = 8;
 
-  // if true, this is reflected as an unreal UFunction under the same package
-  // as the owning UClass, and it's params are reflected as well
-  optional VersionedBool is_reflected = 11;
+  // Omitted for non-virtual methods or unknown layouts.
+  optional VirtualDispatchInfo virtual_dispatch = 9;
+}
+
+// The case describes the owning record's entire inheritance hierarchy, including
+// indirect bases. Records with virtual bases are unsupported.
+// All offsets are bytes; table indexes count entries.
+// The adjusted pointer addresses the dispatch vfptr and is passed as this to the
+// selected slot. Any adjustment inside that slot's thunk is performed by the callee.
+message VirtualDispatchInfo {
+  // No bases, or a single chain of nonvirtual bases: one implied vfptr at offset zero.
+  message SimpleDispatch {
+    VersionedUint64 vtable_index = 1;
+  }
+
+  // Multiple nonvirtual inheritance, including branching in an indirect base.
+  message MultipleDispatch {
+    VersionedUint64 vtable_index = 1;
+    // Add this to the owning-record pointer to locate the vfptr and obtain dispatch_this.
+    // Present even when this method uses the primary vfptr at offset zero.
+    VersionedInt64 vtable_offset = 2;
+  }
+
+  oneof kind {
+    SimpleDispatch simple = 1;
+    MultipleDispatch multiple = 2;
+  }
 }
 
 // Common function traits. Some things may seem like they're better off in MemberFunction,
@@ -242,12 +264,7 @@ message Field {
   VersionedConstantEvaluationKind constant_evaluation_kind = 10;
   VersionedVariableStorageClass storage_class = 11;
   optional bool is_anon_enum_value = 12;
-
-  // if true, the field is reflected as a UProperty under the same package as the
-  // owning UClass.
-  optional VersionedBool is_reflected = 13;
-
-  VersionedUint64 local_occurrence_index = 14;
+  VersionedUint64 local_occurrence_index = 13;
 }
 
 message BaseSpecifier {
@@ -333,4 +350,33 @@ message VersionedHashList {
   }
 
   repeated VersionItem versions = 1;
+}
+
+message ReflectionCache {
+  message EnumReflectionInfo {
+    Hash decl_id = 1;
+    string reflected_package = 2;
+    // Legacy UENUM namespaces use the namespace name and their sole enum's values.
+    optional bool reflected_namespace = 3;
+  }
+
+  message MethodReflectionInfo {
+    Hash decl_id = 1; // decl_id of owning record
+    Hash func_id = 2;
+  }
+
+  message FieldReflectionInfo {
+    Hash decl_id = 1; // decl_id of owning record
+    string name = 2;
+  }
+
+  message RecordReflectionInfo {
+    Hash decl_id = 1;
+    string reflected_package = 2;
+  }
+
+  repeated RecordReflectionInfo records = 1;
+  repeated EnumReflectionInfo enums = 2;
+  repeated MethodReflectionInfo methods = 3;
+  repeated FieldReflectionInfo fields = 4;
 }

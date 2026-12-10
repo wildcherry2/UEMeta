@@ -1,10 +1,14 @@
 #include "UEMeta/clang/wrappers/RecordDeclWrapper.hpp"
 
+#include "UEMeta/clang/DeclUtility.hpp"
 #include "UEMeta/clang/wrappers/EnumDeclWrapper.hpp"
 #include "UEMeta/clang/wrappers/FunctionDeclWrapper.hpp"
-#include "UEMeta/utility/DeclException.hpp"
+#include "UEMeta/clang/Exception.hpp"
+#include "UEMeta/utility/Serializer.hpp"
 #include "boost/hash2/hash_append.hpp"
+#include "clang/AST/DeclFriend.h"
 #include "clang/AST/DeclTemplate.h"
+#include "llvm/ADT/STLExtras.h"
 #include "UEMeta/clang/ReflectionDb.hpp"
 
 /*
@@ -76,7 +80,8 @@
 // arena even when this leaf was reached through several anonymous storage records.
 class UEMeta::RecordDeclWrapper::GlobalUnionFieldWrapper final : public DeclWrapper<clang::FieldDecl> {
 public:
-    GlobalUnionFieldWrapper(const clang::FieldDecl* field, const RecordDeclWrapper& owner) : DeclWrapper(field, owner.arena), owner(owner) {}
+    GlobalUnionFieldWrapper(const clang::FieldDecl* field, const RecordDeclWrapper& owner) :
+        DeclWrapper(field, owner.arena, owner.getTemplateContext()), owner(owner) {}
 
     [[nodiscard]] ParserTypes::TLGlobalVariableDeclaration* serialize() const {
         // Use the outer union's declared context so anonymous storage never enters the FQN.
@@ -109,6 +114,13 @@ private:
 UEMeta::RecordDeclWrapper::IntermediateRepresentation UEMeta::RecordDeclWrapper::toIntermediateRepresentation() const {
     if (!decl)
         throw DeclException(decl, "Cannot toIntermediateRepresentation a null record declaration!");
+
+    // Reject before registering identities or emitting any members. Direct virtual
+    // specifiers also catch dependent bases whose layout is not available yet.
+    if (const auto* cxx = llvm::dyn_cast<clang::CXXRecordDecl>(decl);
+        cxx && (cxx->getNumVBases() != 0 || llvm::any_of(cxx->bases(), [](const auto& base) { return base.isVirtual(); }))) {
+        throw DeclException(decl, "Virtual inheritance is not supported.");
+    }
 
     // File-scope anonymous unions inject static variables into their enclosing namespace.
     if (decl->isUnion() && decl->isAnonymousStructOrUnion() && decl->getDeclContext()->getNonTransparentContext()->isFileContext()) {
@@ -143,9 +155,7 @@ UEMeta::RecordDeclWrapper::IntermediateRepresentation UEMeta::RecordDeclWrapper:
         setVersioned(p_msg->mutable_align_bytes(), layout->getAlignment().getQuantity());
     }
 
-    if (const std::string_view package = ReflectionDb::registerReflectable(decl); !package.empty()) {
-        setVersionedString(p_msg->mutable_reflected_package(), package);
-    }
+    ReflectionDb::registerReflectable(decl, Hash{p_msg->metadata().decl_id()});
 
     // Clang stores bases outside decls(), so only base specifiers require their own loop.
     if (const auto* cxx = llvm::dyn_cast<clang::CXXRecordDecl>(decl)) {
@@ -161,22 +171,22 @@ void UEMeta::RecordDeclWrapper::toFile() const { return toFile(toIntermediateRep
 
 void UEMeta::RecordDeclWrapper::toFile(IntermediateRepresentation&& ir, const std::shared_ptr<google::protobuf::Arena>& arena) {
     if (auto** p_record = std::get_if<ParserTypes::TLRecordDeclaration*>(&ir)) {
-        saveToFile(*p_record, arena);
+        Serializer::getSerializer().saveToFile(*p_record, arena);
     }
     else if (const auto* vec = std::get_if<std::vector<ParserTypes::TLGlobalVariableDeclaration*>>(&ir)) {
         for (const auto* p_var : *vec) {
-            saveToFile(p_var, arena);
+            Serializer::getSerializer().saveToFile(p_var, arena);
         }
     }
 }
 
 void UEMeta::RecordDeclWrapper::toString(const IntermediateRepresentation& ir, std::string& out) {
     if (const auto* p_record = std::get_if<ParserTypes::TLRecordDeclaration*>(&ir)) {
-        saveToString(*p_record, out);
+        Serializer::getSerializer().saveToString(*p_record, out);
     }
     else if (const auto* vec = std::get_if<std::vector<ParserTypes::TLGlobalVariableDeclaration*>>(&ir)) {
         for (const auto* p_var : *vec) {
-            saveToString(p_var, out);
+            Serializer::getSerializer().saveToString(p_var, out);
         }
     }
 }
@@ -184,13 +194,15 @@ void UEMeta::RecordDeclWrapper::toString(const IntermediateRepresentation& ir, s
 std::string UEMeta::RecordDeclWrapper::computeFQN() const {
     // Canonical tag types also give typedef-named anonymous records their C++ name.
     const clang::QualType type = getASTContext().getCanonicalTagType(decl);
-    return clang::TypeName::getFullyQualifiedName(type, getASTContext(), getASTContext().getPrintingPolicy(), true);
+    return clang::TypeName::getFullyQualifiedName(type, getASTContext(), getTypePrintingPolicy(type), true);
 }
 
 UEMeta::Hash UEMeta::RecordDeclWrapper::computeDeclIdWithTemplateDetails(std::string_view fqn, ParserTypes::TLRecordDeclaration* p_msg) const {
     // Record identity combines the FQN with the same template fragments used by the other wrappers.
     boost::hash2::xxh3_128 hasher;
-    boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, fqn);
+    const std::string hash_fqn = template_hash.hasTemplateParameters() ? template_hash.getTypeHash(getASTContext().getCanonicalTagType(decl))
+                                                                      : std::string(fqn);
+    boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, hash_fqn);
     const auto* cxx = llvm::dyn_cast<clang::CXXRecordDecl>(decl);
     if (!cxx)
         return Hash{hasher};
@@ -221,19 +233,7 @@ UEMeta::Hash UEMeta::RecordDeclWrapper::computeDeclIdWithTemplateDetails(std::st
     }
 
     // Serialize template details once and hash their identity fragments in declaration order.
-    std::vector<AnyString> template_identity;
-    putTemplateDetails(parameters, p_msg->mutable_template_details(), arguments, primary_id, &template_identity);
-    for (const AnyString& fragment : template_identity) {
-        if (const auto* ref = std::get_if<llvm::StringRef>(&fragment)) {
-            hasher.update(ref->data(), ref->size());
-        }
-        else if (const auto* view = std::get_if<std::string_view>(&fragment)) {
-            hasher.update(view->data(), view->size());
-        }
-        else if (const auto* string = std::get_if<std::string>(&fragment)) {
-            hasher.update(string->data(), string->size());
-        }
-    }
+    putTemplateDetails(parameters, p_msg->mutable_template_details(), hasher, arguments, primary_id);
     return Hash{hasher};
 }
 
@@ -311,7 +311,9 @@ void UEMeta::RecordDeclWrapper::handleMembers(const clang::RecordDecl* record, P
             }
             else {
                 // Named fields and unnamed/zero-width bitfields append in the same source order.
-                handleField(field, p_msg->add_fields(), layout, offset, inherited_access);
+                auto* p_field = p_msg->add_fields();
+                handleField(field, p_field, layout, offset, inherited_access);
+                ReflectionDb::registerReflectable(field, Hash{p_msg->metadata().decl_id()}, p_field->name());
             }
             continue;
         }
@@ -325,6 +327,15 @@ void UEMeta::RecordDeclWrapper::handleMembers(const clang::RecordDecl* record, P
                 continue;
             if (!llvm::isa<clang::ClassTemplateDecl, clang::FunctionTemplateDecl, clang::VarTemplateDecl>(member_template)) {
                 continue;
+            }
+            if (const auto* class_template = llvm::dyn_cast<clang::ClassTemplateDecl>(member_template);
+                class_template && template_hash.hasTemplateParameters()) {
+                llvm::SmallVector<clang::ClassTemplatePartialSpecializationDecl*> partials;
+                class_template->getPartialSpecializations(partials);
+                for (auto* partial : partials) {
+                    if (auto* definition = partial->getDefinition(); definition && definition->getLexicalDeclContext() != record)
+                        DeclDb::deferTemplateContext(definition, getTemplateContext());
+                }
             }
             member = member_template->getTemplatedDecl();
         }
@@ -354,6 +365,15 @@ void UEMeta::RecordDeclWrapper::handleMembers(const clang::RecordDecl* record, P
         else if (auto* enumeration = llvm::dyn_cast<clang::EnumDecl>(member)) {
             handleEnum(enumeration, p_msg, inherited_access);
         }
+        else if (const auto* friendship = llvm::dyn_cast<clang::FriendDecl>(member); friendship && template_hash.hasTemplateParameters()) {
+            const auto* friend_decl = friendship->getFriendDecl();
+            if (const auto* function_template = llvm::dyn_cast_or_null<clang::FunctionTemplateDecl>(friend_decl))
+                friend_decl = function_template->getTemplatedDecl();
+            if (const auto* function = llvm::dyn_cast_or_null<clang::FunctionDecl>(friend_decl);
+                function && function->getLexicalDeclContext() == record) {
+                DeclDb::deferTemplateContext(function, getTemplateContext());
+            }
+        }
         // Aliases, using declarations, access labels and friends do not introduce owned members here.
     }
 }
@@ -372,9 +392,6 @@ void UEMeta::RecordDeclWrapper::handleField(const clang::FieldDecl* field, Parse
     setVersionedBool(p_msg->mutable_is_bitfield(), field->isBitField());
     setVersioned(p_msg->mutable_storage_class(), ParserTypes::VAR_STORAGE_CLASS_UNSPECIFIED);
     setVersioned(p_msg->mutable_constant_evaluation_kind(), ParserTypes::CONSTANT_EVALUATION_NONE);
-    if (!ReflectionDb::registerReflectable(field).empty()) {
-        setVersionedBool(p_msg->mutable_is_reflected(), true);
-    }
 
     // Bit widths can be known even when the enclosing record's layout remains dependent.
     if (field->isBitField()) {
@@ -421,14 +438,15 @@ void UEMeta::RecordDeclWrapper::handleStaticField(clang::VarDecl* field, ParserT
 void UEMeta::RecordDeclWrapper::handleMethod(clang::CXXMethodDecl* method, ParserTypes::TLRecordDeclaration* p_msg,
                                              const clang::ASTRecordLayout* layout) const {
     // Member functions share the record arena and are not candidates for free-function output.
-    p_msg->mutable_methods()->AddAllocated(MethodDeclWrapper(method, arena).serialize(layout != nullptr));
+    p_msg->mutable_methods()->AddAllocated(MethodDeclWrapper(method, arena, getTemplateContext())
+                                               .serialize(layout != nullptr, Hash{p_msg->metadata().decl_id()}));
 }
 
 void UEMeta::RecordDeclWrapper::handleBase(const clang::CXXBaseSpecifier& base, ParserTypes::BaseSpecifier* p_msg,
                                            const clang::ASTRecordLayout* layout) const {
     // A base is a specifier rather than a Decl; its type resolves through the same query rules as fields.
     const clang::QualType type = base.getType().getCanonicalType();
-    std::string           name = clang::TypeName::getFullyQualifiedName(type, getASTContext(), getASTContext().getPrintingPolicy(), true);
+    std::string           name = clang::TypeName::getFullyQualifiedName(type, getASTContext(), getTypePrintingPolicy(type), true);
     if (base.isPackExpansion())
         name += "...";
     putTypeRef(name, DeclDb::queryType(type), p_msg->mutable_type_ref());
@@ -438,7 +456,7 @@ void UEMeta::RecordDeclWrapper::handleBase(const clang::CXXBaseSpecifier& base, 
 
     // Layout offsets use the actual base specialization, even when its identity refers to a template pattern.
     if (const auto* base_record = type->getAsCXXRecordDecl(); layout && base_record) {
-        const auto offset = base.isVirtual() ? layout->getVBaseClassOffset(base_record) : layout->getBaseClassOffset(base_record);
+        const auto offset = layout->getBaseClassOffset(base_record);
         setVersioned(p_msg->mutable_offset(), offset.getQuantity());
     }
 }
@@ -454,6 +472,8 @@ bool UEMeta::RecordDeclWrapper::handleForwardDeclaration(clang::TagDecl* tag) co
         return false;
     if (auto* definition = tag->getDefinition()) {
         DeclDb::addForwardDeclaration(definition);
+        if (template_hash.hasTemplateParameters())
+            DeclDb::deferTemplateContext(definition, getTemplateContext());
     }
     return true;
 }
@@ -471,7 +491,7 @@ void UEMeta::RecordDeclWrapper::handleRecord(clang::RecordDecl* record, ParserTy
     // Named nested declarations get independent arenas and contribute only their own IDs to this record.
     // nested_hashes contains direct children, not a recursive list of all their descendants.
     const auto nested_arena = std::make_shared<google::protobuf::Arena>();
-    auto       result       = RecordDeclWrapper(record, nested_arena).toIntermediateRepresentation();
+    auto       result       = RecordDeclWrapper(record, nested_arena, getTemplateContext()).toIntermediateRepresentation();
     if (const auto* nested = std::get_if<ParserTypes::TLRecordDeclaration*>(&result)) {
         addNestedHash((*nested)->metadata(), p_msg);
     }
@@ -493,13 +513,13 @@ void UEMeta::RecordDeclWrapper::handleEnum(clang::EnumDecl* enumeration, ParserT
     if (!enumeration->hasNameForLinkage()) {
         // Semantically anonymous enumerators become static constexpr fields of the nearest owning record.
         const auto access = inherited_access != clang::AS_none ? inherited_access : enumeration->getAccess();
-        EnumDeclWrapper(enumeration, arena).serializeAsFields(getAccess(access, decl), p_msg);
+        EnumDeclWrapper(enumeration, arena, getTemplateContext()).serializeAsFields(getAccess(access, decl), p_msg);
         return;
     }
 
     // Delegate named enums to their wrapper and publish the returned identity for following members.
     const auto  nested_arena = std::make_shared<google::protobuf::Arena>();
-    auto        result       = EnumDeclWrapper(enumeration, nested_arena).toIntermediateRepresentation();
+    auto        result       = EnumDeclWrapper(enumeration, nested_arena, getTemplateContext()).toIntermediateRepresentation();
     const auto* nested       = std::get_if<ParserTypes::TLEnumDeclaration*>(&result);
     if (!nested || !(*nested)->metadata().has_decl_id()) {
         throw DeclException(decl, "A named nested enum did not produce an enum identity!");
@@ -562,7 +582,7 @@ void UEMeta::RecordDeclWrapper::putFieldType(clang::QualType type, ParserTypes::
     if (auto* tag = underlying->getAsTagDecl(); tag && !tag->hasNameForLinkage() && tag->isEmbeddedInDeclarator() && !tag->isFreeStanding()) {
         if (auto* record = llvm::dyn_cast_or_null<clang::RecordDecl>(tag->getDefinition())) {
             DeclDb::addDeclarationAsVisited(record);
-            const auto  result = RecordDeclWrapper(record, arena).toIntermediateRepresentation();
+            const auto  result = RecordDeclWrapper(record, arena, getTemplateContext()).toIntermediateRepresentation();
             const auto* nested = std::get_if<ParserTypes::TLRecordDeclaration*>(&result);
             if (!nested)
                 throw DeclException(decl, "An embedded anonymous record did not produce a record!");
@@ -571,7 +591,7 @@ void UEMeta::RecordDeclWrapper::putFieldType(clang::QualType type, ParserTypes::
         }
         if (auto* enumeration = llvm::dyn_cast_or_null<clang::EnumDecl>(tag->getDefinition())) {
             DeclDb::addDeclarationAsVisited(enumeration);
-            const auto  result = EnumDeclWrapper(enumeration, arena).toIntermediateRepresentation();
+            const auto  result = EnumDeclWrapper(enumeration, arena, getTemplateContext()).toIntermediateRepresentation();
             const auto* nested = std::get_if<ParserTypes::TLEnumDeclaration*>(&result);
             if (!nested)
                 throw DeclException(decl, "An embedded anonymous enum did not produce an enum!");
@@ -581,7 +601,7 @@ void UEMeta::RecordDeclWrapper::putFieldType(clang::QualType type, ParserTypes::
     }
 
     // Every remaining query alternative is preserved: hash, forward occurrence, header, builtin or unknown.
-    putTypeRef(clang::TypeName::getFullyQualifiedName(type, getASTContext(), getASTContext().getPrintingPolicy(), true), query,
+    putTypeRef(clang::TypeName::getFullyQualifiedName(type, getASTContext(), getTypePrintingPolicy(type), true), query,
                p_msg->mutable_type_ref());
 }
 
@@ -599,7 +619,7 @@ void UEMeta::RecordDeclWrapper::putInitializer(const clang::Expr* initializer, P
     // Match VarDeclWrapper's source-level initializer serialization.
     std::string              out;
     llvm::raw_string_ostream os{out};
-    initializer->printPretty(os, nullptr, getASTContext().getPrintingPolicy());
+    initializer->printPretty(os, nullptr, getPrintingPolicyForDependence(initializer->isInstantiationDependent()));
     setVersionedString(p_msg, out);
 }
 

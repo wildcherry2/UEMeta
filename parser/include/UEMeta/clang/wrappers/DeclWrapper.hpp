@@ -1,141 +1,32 @@
 #pragma once
-#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
 
-#include "BS_thread_pool.hpp"
 #include "UEMeta/clang/DeclDb.hpp"
 #include "TopLevel.pb.h"
-#include "UEMeta/utility/DeclException.hpp"
-#include "UEMeta/utility/DeclUtility.hpp"
+#include "UEMeta/clang/Exception.hpp"
+#include "UEMeta/clang/DeclUtility.hpp"
+#include "clang/AST/ASTConcept.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/QualTypeNames.h"
+#include "clang/AST/TypeLoc.h"
 #include "clang/Basic/SourceManager.h"
-#include "google/protobuf/json/json.h"
-#include "google/protobuf/util/json_util.h"
 
 namespace UEMeta {
-    namespace Detail {
-        class DeclWrapperStatics {
-        public:
-            static uint64_t allocateDeclOccurrence();
-            static void     awaitPendingSerializations();
-
-            static void saveToFile(const ParserTypes::ForwardDeclarationList* fwd, const std::shared_ptr<google::protobuf::Arena>& arena) {
-                return saveToFile<ParserTypes::ForwardDeclarationList>(fwd, arena);
-            }
-
-            static void saveToString(const ParserTypes::ForwardDeclarationList* msg, std::string& out) {
-                return saveToString<ParserTypes::ForwardDeclarationList>(msg, out);
-            }
-
-            static void resetDeclOccurrences();
-
-        protected:
-            template <ProtoMessage PT>
-            static void saveToFile(const PT* msg, const std::shared_ptr<google::protobuf::Arena>& arena) {
-                if (!msg)
-                    throw std::invalid_argument("Failed to serialize because msg is null!");
-                if (!arena)
-                    throw std::invalid_argument("Failed to serialize because arena is null!");
-
-                static const auto&                                    cfg       = Config::getConfig();
-                static const auto                                     is_json   = cfg.getFormat() == Config::SerializationFormat::Json;
-                static const auto                                     open_mode = (is_json ? std::ios::out : std::ios::binary) | std::ios::trunc;
-                static constexpr google::protobuf::json::PrintOptions json_options{
-                    .add_whitespace                       = true,
-                    .always_print_fields_with_no_presence = true
-                };
-                static const std::string_view type    = is_json ? "json" : "bin";
-                static const auto&            out_dir = cfg.getOutputDirectory().getUnderlyingPath();
-
-                auto serialize_fn = [msg, arena] {
-                    std::filesystem::path                   out_file_path;
-                    if constexpr(TopLevelProto<PT>) {
-                        const ParserTypes::DeclarationMetadata& metadata = msg->metadata();
-                        if (cfg.prefersFullNameInFileName()) {
-                            auto name = std::string_view{metadata.qualified_name()} | std::views::split(std::string_view{"::"}) |
-                                        std::views::join_with(std::string_view{"."}) | std::ranges::to<std::string>();
-                            out_file_path = out_dir / fmtquill::format("{}-{}.{}{}", name, metadata.occurrence_index().versions(0).value(),
-                                                                       UEMeta::TOP_LEVEL_EXT<PT>, type);
-                        }
-                        else {
-                            out_file_path = out_dir / fmtquill::format("{}{}.{}{}", metadata.decl_id().a(), metadata.decl_id().b(), UEMeta::TOP_LEVEL_EXT<PT>, type);
-                        }
-                    }
-                    else if constexpr(std::same_as<PT, ParserTypes::ForwardDeclarationList>) {
-                        out_file_path = out_dir / (is_json ? "fwd.decljson" : "fwd.declbin");
-                    }
-
-                    std::ofstream out_file(out_file_path, open_mode);
-                    if (!out_file) {
-                        throw std::runtime_error("Failed to open file for writing!");
-                    }
-
-                    if (is_json) {
-                        thread_local std::string buffer{};
-                        buffer.clear();
-                        if (google::protobuf::util::MessageToJsonString(*msg, &buffer, json_options).ok()) {
-                            out_file << buffer;
-                        }
-                        else {
-                            UEM_ERROR("Failed to write to file: {}", out_file_path.string());
-                        }
-                    }
-                    else if (!msg->SerializeToOstream(&out_file)) {
-                        UEM_ERROR("Failed to write to file: {}", out_file_path.string());
-                    }
-
-                    out_file.close();
-                    (void)arena; // ensure the compiler doesn't do any weird optimizations with arena
-                };
-
-                if (cfg.syncSerialization()) {
-                    serialize_fn();
-                }
-
-                else {
-                    serialization_pool.detach_task([serialize_fn = std::move(serialize_fn)] {
-                        try {
-                            serialize_fn();
-                        }
-                        catch (const std::exception& e) {
-                            UEM_ERROR("Failed to serialize declaration: {}", e.what());
-                        }
-                        catch (...) {
-                            UEM_ERROR("Failed to serialize declaration with unknown exception!");
-                        }
-                    });
-                }
-            }
-
-            template <ProtoMessage PT>
-            static void saveToString(const PT* msg, std::string& out) {
-                static constexpr google::protobuf::json::PrintOptions json_options{
-                    .add_whitespace                       = true,
-                    .always_print_fields_with_no_presence = true
-                };
-                if (!google::protobuf::util::MessageToJsonString(*msg, &out, json_options).ok()) {
-                    UEM_ERROR("Failed to convert serialized output to string!");
-                }
-            }
-
-        private:
-            static BS::thread_pool<> serialization_pool;
-        };
-    } // namespace Detail
-
     template <WrapableDecl T>
-    class DeclWrapper : public Detail::DeclWrapperStatics {
+    class DeclWrapper {
     public:
         using WrappedDeclType = T;
+        [[nodiscard]] const TemplateContext& getTemplateContext() const { return template_hash.getTemplateContext(); }
     protected:
         // ReSharper disable once CppNonExplicitConvertingConstructor
-        DeclWrapper(const T* decl, const std::shared_ptr<google::protobuf::Arena>& arena) : decl(decl), arena(arena) {}
+        DeclWrapper(const T* decl, const std::shared_ptr<google::protobuf::Arena>& arena,
+                    TemplateContext enclosing = {}) :
+            decl(decl), arena(arena), template_hash(decl, std::move(enclosing)) {}
 
         void putMetadata(ParserTypes::DeclarationMetadata* metadata, const bool has_identity, std::string_view fqn = "",
                          const Hash&                       decl_id                                                 = {}) const {
@@ -165,37 +56,25 @@ namespace UEMeta {
             }
         }
 
-        void putContextFQN(llvm::raw_string_ostream& out_stream, const clang::Decl* for_decl = nullptr) const {
-            const clang::Decl* context_owner = for_decl ? for_decl : decl;
-            if (!context_owner || !context_owner->getDeclContext()) {
-                throw DeclException(decl, "DeclContext not found!");
-            }
-            // Clang resolves the supplied declaration's context itself. Passing
-            // that context would skip a scope (or the translation unit entirely).
-            const clang::NestedNameSpecifier scope_nns =
-                clang::TypeName::getFullyQualifiedDeclaredContext(decl->getASTContext(), context_owner, true);
-            if (!scope_nns) {
-                throw DeclException(decl, "Failed to get scope of anonymous enumerators!");
-            }
-            // Print TypeName's rewritten qualifiers instead of recomputing declaration scopes.
-            auto policy = getASTContext().getPrintingPolicy();
-            policy.FullyQualifiedName = false;
-            scope_nns.print(out_stream, policy);
+        [[nodiscard]] clang::PrintingPolicy getPrintingPolicyForDependence(bool is_dependent) const {
+            return UEMeta::getPrintingPolicyForDependence(getASTContext(), is_dependent);
         }
 
+        [[nodiscard]] clang::PrintingPolicy getTypePrintingPolicy(clang::QualType type) const {
+            return getPrintingPolicyForDependence(type->isInstantiationDependentType());
+        }
+
+        /// Serialize template metadata and append its identity fragments in declaration order.
         void putTemplateDetails(
-            const clang::TemplateParameterList* declared_params, ParserTypes::TemplateDetails*            p_msg,
-            const clang::TemplateArgumentList*  specialization_args = nullptr, const DeclDb::QueryResult& primary_template_id = {false},
-            std::vector<AnyString>*             id_out_ptr          = nullptr) const {
-            // potential optimization: bool template param to prevent append_out calls
-            const auto append_out = [&](const AnyString& str) -> const AnyString& {
-                if (id_out_ptr) {
-                    id_out_ptr->push_back(str);
-                }
-                return str;
+            const clang::TemplateParameterList* declared_params, ParserTypes::TemplateDetails* p_msg, boost::hash2::xxh3_128& hasher,
+            const clang::TemplateArgumentList* specialization_args = nullptr, const DeclDb::QueryResult& primary_template_id = {false}) const {
+            const auto append_hash = [&hasher](std::string_view str) {
+                hasher.update(str.data(), str.size());
             };
 
-            if ((!declared_params && !specialization_args) || !p_msg) {
+            const auto*        function             = llvm::dyn_cast<clang::FunctionDecl>(decl);
+            const clang::Expr* trailing_requirement = function ? function->getTrailingRequiresClause().ConstraintExpr : nullptr;
+            if ((!declared_params && !specialization_args && !trailing_requirement) || !p_msg) {
                 throw DeclException(decl, "Template parameters are not valid!");
             }
 
@@ -213,14 +92,37 @@ namespace UEMeta {
                 p_type->set_is_builtin_or_template(true);
             };
 
+            const auto put_constraint = [this, &append_hash](const clang::ConceptReference* constraint, ParserTypes::TemplateParameter* p_param) {
+                if (!constraint)
+                    return;
+                std::string signature;
+                llvm::raw_string_ostream os{signature};
+                constraint->print(os, getPrintingPolicyForDependence(true));
+                // Constrained auto can carry an empty argument list even when no <> was written.
+                if (const auto* args = constraint->getTemplateArgsAsWritten();
+                    args && args->arguments().empty() && args->getLAngleLoc().isInvalid() && signature.ends_with("<>")) {
+                    signature.resize(signature.size() - 2);
+                }
+                p_param->set_constraint(signature);
+                signature.clear();
+                template_hash.printConcept(os, *constraint);
+                append_hash(std::string_view{" constraint("});
+                append_hash(signature);
+                append_hash(std::string_view{")"});
+            };
+
             // recursively parses template params through any nested params
-            const auto put_params = [&append_out, &put_generic_type_ref, id_out_ptr, this](this auto self, const clang::TemplateParameterList* params,
-                                                                                           auto*     p_details_or_param) {
+            const auto put_params = [&append_hash, &put_generic_type_ref, &put_constraint, &hasher, this](
+                                        this auto self, const clang::TemplateParameterList* params, auto* p_details_or_param) {
                 if (params->empty())
                     return;
-                append_out(std::string_view{"<"});
+                append_hash(std::string_view{"<"});
 
+                bool first_parameter = true;
                 for (const clang::NamedDecl* param : *params) {
+                    if (!first_parameter)
+                        append_hash(std::string_view{","});
+                    first_parameter = false;
                     ParserTypes::TemplateParameter* p_param = p_details_or_param->add_parameters();
                     const std::string param_name = param->getDeclName().isIdentifier() ? param->getName().str() : param->getNameAsString();
 
@@ -229,13 +131,16 @@ namespace UEMeta {
                                               ? ParserTypes::TEMPLATE_PARAMETER_KIND_TYPENAME
                                               : ParserTypes::TEMPLATE_PARAMETER_KIND_CLASS);
                         put_generic_type_ref(param_name, p_param->mutable_type());
-                        append_out(std::string_view{"typename"});
+                        append_hash(std::string_view{"typename"});
                         if (type_param->isParameterPack()) {
                             p_param->set_is_parameter_pack(true);
-                            append_out(std::string_view{"..."});
+                            append_hash(std::string_view{"..."});
                         }
                         if (type_param->hasDefaultArgument()) {
                             putDefaultType(type_param->getDefaultArgument().getArgument(), p_param->mutable_default_type());
+                        }
+                        if (const auto* constraint = type_param->getTypeConstraint()) {
+                            put_constraint(constraint->getConceptReference(), p_param);
                         }
                     }
                     else if (const auto* non_type_param = llvm::dyn_cast<clang::NonTypeTemplateParmDecl>(param)) {
@@ -243,16 +148,25 @@ namespace UEMeta {
                         if (!param_name.empty()) {
                             setVersionedString(p_param->mutable_name(), param_name);
                         }
-                        putType(non_type_param->getType(), p_param->mutable_type(), id_out_ptr);
+                        putType(non_type_param->getType(), p_param->mutable_type(), &hasher);
                         if (non_type_param->isParameterPack()) {
                             p_param->set_is_parameter_pack(true);
-                            append_out(std::string_view{"..."});
+                            append_hash(std::string_view{"..."});
                         }
                         if (non_type_param->hasDefaultArgument()) {
                             std::string              out;
                             llvm::raw_string_ostream os{out};
-                            non_type_param->getDefaultArgument().getArgument().print(decl->getASTContext().getPrintingPolicy(), os, true);
+                            const auto& argument = non_type_param->getDefaultArgument().getArgument();
+                            argument.print(getPrintingPolicyForDependence(argument.isInstantiationDependent()), os, true);
                             setVersionedString(p_param->mutable_value(), out);
+                        }
+                        if (const auto* type_info = non_type_param->getTypeSourceInfo()) {
+                            for (auto location = type_info->getTypeLoc(); !location.isNull(); location = location.getNextTypeLoc()) {
+                                if (const auto auto_location = location.getAs<clang::AutoTypeLoc>()) {
+                                    put_constraint(auto_location.getConceptReference(), p_param);
+                                    break;
+                                }
+                            }
                         }
                     }
                     else if (const auto* template_param = llvm::dyn_cast<clang::TemplateTemplateParmDecl>(param)) {
@@ -260,36 +174,37 @@ namespace UEMeta {
                                               ? ParserTypes::TEMPLATE_PARAMETER_KIND_TYPENAME_TEMPLATE
                                               : ParserTypes::TEMPLATE_PARAMETER_KIND_CLASS_TEMPLATE);
                         put_generic_type_ref(param_name, p_param->mutable_type());
-                        append_out(std::string_view{"typename"});
+                        append_hash(std::string_view{"typename"});
                         if (template_param->isParameterPack()) {
                             p_param->set_is_parameter_pack(true);
-                            append_out(std::string_view{"..."});
+                            append_hash(std::string_view{"..."});
                         }
                         if (template_param->hasDefaultArgument()) {
                             putDefaultType(template_param->getDefaultArgument().getArgument(), p_param->mutable_default_type());
                         }
-                        self(template_param->getTemplateParameters(), p_param);
+                        const auto* nested_params = template_param->getTemplateParameters();
+                        template_hash.withParameterScope(nested_params, [&] { self(nested_params, p_param); });
                     }
                 }
-                append_out(std::string_view{">"});
+                append_hash(std::string_view{">"});
             };
 
             if (declared_params) {
                 put_params(declared_params, p_msg);
             }
 
-            // handle specializations
             if (specialization_args) {
-                const auto print_argument = [this](const clang::TemplateArgument& argument) {
+                const auto print_argument = [this](const clang::TemplateArgument& argument, bool for_hash = false) {
                     std::string              out;
                     llvm::raw_string_ostream os{out};
-                    argument.print(decl->getASTContext().getPrintingPolicy(), os, true);
+                    if (for_hash)
+                        template_hash.printArgument(os, argument);
+                    else
+                        argument.print(getPrintingPolicyForDependence(argument.isInstantiationDependent()), os, true);
                     return out;
                 };
 
-                const auto get_carried_generic = [](const clang::TemplateArgument& argument) -> const clang::NamedDecl* {
-                    const clang::TemplateArgument pattern = argument.isPackExpansion() ? argument.getPackExpansionPattern() : argument;
-
+                const auto get_carried_generic = [](const clang::TemplateArgument& pattern) -> const clang::NamedDecl* {
                     switch (pattern.getKind()) {
                         case clang::TemplateArgument::Type: {
                             const clang::QualType type = pattern.getAsType();
@@ -314,126 +229,99 @@ namespace UEMeta {
                     }
                 };
 
-                enum class SpecializationArgumentKind { Generic, ConcreteType, ConcreteTemplate, ConcreteValue };
-
-                const auto classify_specialization_argument = [&get_carried_generic](const clang::TemplateArgument& argument) {
-                    if (get_carried_generic(argument))
-                        return SpecializationArgumentKind::Generic;
-                    if (argument.getKind() == clang::TemplateArgument::Type) {
-                        return argument.isDependent() ? SpecializationArgumentKind::Generic : SpecializationArgumentKind::ConcreteType;
-                    }
-                    if (argument.getKind() == clang::TemplateArgument::Template || argument.getKind() == clang::TemplateArgument::TemplateExpansion) {
-                        return argument.isDependent() ? SpecializationArgumentKind::Generic : SpecializationArgumentKind::ConcreteTemplate;
-                    }
-                    return SpecializationArgumentKind::ConcreteValue;
-                };
-
-                const auto put_specialization_argument = [&append_out, &classify_specialization_argument, &get_carried_generic, &print_argument,
-                        &put_generic_type_ref, id_out_ptr,
-                        this](this auto self, const clang::TemplateArgument& argument, auto add_parameter) -> void {
+                bool first_argument = true;
+                const auto put_specialization_argument = [&](this auto self, const clang::TemplateArgument& argument) -> void {
                     if (argument.getKind() == clang::TemplateArgument::Null) {
                         throw DeclException(decl, "Encountered a null template specialization argument!");
                     }
 
                     if (argument.getKind() == clang::TemplateArgument::Pack) {
                         for (const clang::TemplateArgument& pack_element : argument.pack_elements()) {
-                            self(pack_element, add_parameter);
+                            self(pack_element);
                         }
                         return;
                     }
 
-                    ParserTypes::TemplateParameter*  p_param       = add_parameter();
-                    const SpecializationArgumentKind argument_kind = classify_specialization_argument(argument);
-                    if (argument_kind == SpecializationArgumentKind::Generic) {
-                        const clang::NamedDecl* generic = get_carried_generic(argument);
-                        if (!generic && argument.getKind() != clang::TemplateArgument::Type &&
-                            argument.getKind() != clang::TemplateArgument::Template &&
-                            argument.getKind() != clang::TemplateArgument::TemplateExpansion) {
-                            throw DeclException(decl, "Failed to resolve a carried-over generic argument!");
-                        }
+                    // Packs are flattened above; only emitted arguments need separators.
+                    if (!first_argument)
+                        append_hash(std::string_view{","});
+                    first_argument = false;
+                    auto* p_param = p_msg->add_specialized_parameters();
+                    const bool is_parameter_pack = argument.isPackExpansion();
+                    if (is_parameter_pack)
+                        p_param->set_is_parameter_pack(true);
+                    const auto pattern = is_parameter_pack ? argument.getPackExpansionPattern() : argument;
+                    const auto* generic = get_carried_generic(pattern);
+                    const bool is_type = argument.getKind() == clang::TemplateArgument::Type;
+                    const bool is_template = argument.getKind() == clang::TemplateArgument::Template ||
+                                             argument.getKind() == clang::TemplateArgument::TemplateExpansion;
 
+                    if (generic || ((is_type || is_template) && argument.isDependent())) {
                         p_param->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_GENERIC);
-                        const bool is_parameter_pack = argument.isPackExpansion();
-                        if (is_parameter_pack) {
-                            p_param->set_is_parameter_pack(true);
-                        }
-
-                        if (argument.getKind() == clang::TemplateArgument::Type) {
-                            const clang::TemplateArgument pattern = argument.isPackExpansion() ? argument.getPackExpansionPattern() : argument;
-                            if (generic && !pattern.getAsType().hasQualifiers()) {
-                                put_generic_type_ref(generic->getNameAsString(), p_param->mutable_type());
-                            }
-                            else {
-                                const std::string generic_type_name = clang::TypeName::getFullyQualifiedName(
-                                    pattern.getAsType(), getASTContext(), getASTContext().getPrintingPolicy(), true);
-                                put_generic_type_ref(generic_type_name, p_param->mutable_type());
-                            }
-                            append_out(std::string_view{"typename"});
-                            if (is_parameter_pack)
-                                append_out(std::string_view{"..."});
-                            return;
-                        }
-
-                        if (generic) {
-                            put_generic_type_ref(generic->getNameAsString(), p_param->mutable_type());
+                        if (is_type) {
+                            const auto type = pattern.getAsType();
+                            put_generic_type_ref(generic && !type.hasQualifiers()
+                                                     ? generic->getNameAsString()
+                                                     : clang::TypeName::getFullyQualifiedName(type, getASTContext(), getTypePrintingPolicy(type), true),
+                                                 p_param->mutable_type());
+                            append_hash(template_hash.getTypeHash(type));
                         }
                         else {
-                            const clang::TemplateArgument pattern = argument.isPackExpansion() ? argument.getPackExpansionPattern() : argument;
-                            const std::string             generic_template_name = print_argument(pattern);
-                            put_generic_type_ref(generic_template_name, p_param->mutable_type());
+                            put_generic_type_ref(generic ? generic->getNameAsString() : print_argument(pattern), p_param->mutable_type());
+                            append_hash(print_argument(pattern, true));
                         }
-                        append_out(std::string_view{"typename"});
-                        if (is_parameter_pack)
-                            append_out(std::string_view{"..."});
-                        return;
                     }
-
-                    if (argument_kind == SpecializationArgumentKind::ConcreteType) {
+                    else if (is_type) {
                         p_param->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_TYPE);
-                        const bool is_parameter_pack = argument.isPackExpansion();
-                        if (is_parameter_pack) {
-                            p_param->set_is_parameter_pack(true);
-                        }
-                        const clang::TemplateArgument pattern = is_parameter_pack ? argument.getPackExpansionPattern() : argument;
-                        putType(pattern.getAsType(), p_param->mutable_type(), id_out_ptr);
-                        if (is_parameter_pack)
-                            append_out(std::string_view{"..."});
-                        return;
+                        putType(pattern.getAsType(), p_param->mutable_type(), &hasher);
                     }
-
-                    if (argument_kind == SpecializationArgumentKind::ConcreteTemplate) {
+                    else if (is_template) {
                         p_param->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_TEMPLATE);
-                        const bool is_parameter_pack = argument.isPackExpansion();
-                        if (is_parameter_pack) {
-                            p_param->set_is_parameter_pack(true);
-                        }
-                        putTemplateRef(argument, p_param->mutable_type(), id_out_ptr);
-                        if (is_parameter_pack)
-                            append_out(std::string_view{"..."});
-                        return;
-                    }
-
-                    p_param->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_VALUE);
-                    const bool is_parameter_pack = argument.isPackExpansion();
-                    if (is_parameter_pack) {
-                        p_param->set_is_parameter_pack(true);
-                    }
-                    std::string concrete_value = print_argument(argument);
-                    setVersionedString(p_param->mutable_value(), concrete_value);
-                    if (is_parameter_pack) {
-                        append_out(print_argument(argument.getPackExpansionPattern()));
-                        append_out(std::string_view{"..."});
+                        putTemplateRef(argument, p_param->mutable_type(), &hasher);
                     }
                     else {
-                        append_out(concrete_value);
+                        p_param->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_VALUE);
+                        setVersionedString(p_param->mutable_value(), print_argument(argument));
+                        append_hash(print_argument(pattern, true));
                     }
+                    if (is_parameter_pack)
+                        append_hash(std::string_view{"..."});
                 };
 
-                append_out(std::string_view{"<"});
+                append_hash(std::string_view{"<"});
                 for (const clang::TemplateArgument& argument : specialization_args->asArray()) {
-                    put_specialization_argument(argument, [p_msg] { return p_msg->add_specialized_parameters(); });
+                    put_specialization_argument(argument);
                 }
-                append_out(std::string_view{">"});
+                append_hash(std::string_view{">"});
+            }
+
+            const clang::Expr* head_requirement = declared_params ? declared_params->getRequiresClause() : nullptr;
+            if (head_requirement || trailing_requirement) {
+                const auto print_requirement = [&](bool for_hash) {
+                    std::string requirement;
+                    llvm::raw_string_ostream os{requirement};
+                    const auto print = [&](const clang::Expr* expression) {
+                        if (for_hash)
+                            template_hash.printExpression(os, expression);
+                        else
+                            expression->printPretty(os, nullptr, getPrintingPolicyForDependence(expression->isInstantiationDependent()));
+                    };
+                    // A function can have both clauses; preserve their conjunction and precedence.
+                    if (head_requirement && trailing_requirement) {
+                        os << '(';
+                        print(head_requirement);
+                        os << ") && (";
+                        print(trailing_requirement);
+                        os << ')';
+                    }
+                    else {
+                        print(head_requirement ? head_requirement : trailing_requirement);
+                    }
+                    return requirement;
+                };
+                p_msg->set_requirement(print_requirement(false));
+                append_hash(std::string_view{" requires "});
+                append_hash(print_requirement(true));
             }
         }
 
@@ -485,6 +373,7 @@ namespace UEMeta {
 
         const T*                                 decl;
         std::shared_ptr<google::protobuf::Arena> arena;
+        TemplateHashPrinter                     template_hash;
 
     private:
         [[nodiscard]] ParserTypes::TemplateSpecializationKind getTemplateSpecializationKind() const {
@@ -518,7 +407,7 @@ namespace UEMeta {
         template <typename Ref>
             requires (std::same_as<Ref, ParserTypes::TypeRef> || std::same_as<Ref, ParserTypes::VersionedTypeRef>)
         void putTemplateRef(const clang::TemplateArgument& argument, Ref* p_ref,
-                            std::vector<AnyString>*        id_out_ptr = nullptr) const {
+                            boost::hash2::xxh3_128*         hasher = nullptr) const {
             if (argument.getKind() != clang::TemplateArgument::Template && argument.getKind() != clang::TemplateArgument::TemplateExpansion) {
                 throw DeclException(decl, "Template argument is not a template name!");
             }
@@ -534,48 +423,43 @@ namespace UEMeta {
             else {
                 // Parameters and dependent names retain their own qualifiers, not the declaration's enclosing scope.
                 llvm::raw_string_ostream os{fqn};
-                template_name.print(os, getASTContext().getPrintingPolicy());
+                template_name.print(os, getPrintingPolicyForDependence(argument.isInstantiationDependent()));
             }
 
-            if (id_out_ptr)
-                id_out_ptr->emplace_back(fqn);
+            if (hasher)
+                hasher->update(fqn.data(), fqn.size());
             const DeclDb::QueryResult result = argument.isDependent()
                                                    ? DeclDb::QueryResult{true}
                                                    : DeclDb::queryDeclIdentity(template_decl ? template_decl->getTemplatedDecl() : nullptr);
             putTypeRef(fqn, result, p_ref);
         }
 
-        void putDefaultType(const clang::TemplateArgument& def, ParserTypes::VersionedTypeRef* p_def,
-                            std::vector<AnyString>*        id_out_ptr = nullptr) const {
+        void putDefaultType(const clang::TemplateArgument& def, ParserTypes::VersionedTypeRef* p_def) const {
             if (def.getKind() == clang::TemplateArgument::Type) {
-                return putType(def.getAsType(), p_def, id_out_ptr);
+                return putType(def.getAsType(), p_def);
             }
             if (def.getKind() == clang::TemplateArgument::Template || def.getKind() == clang::TemplateArgument::TemplateExpansion) {
-                return putTemplateRef(def, p_def, id_out_ptr);
+                return putTemplateRef(def, p_def);
             }
 
             std::string              out;
             llvm::raw_string_ostream os{out};
-            def.print(decl->getASTContext().getPrintingPolicy(), os, true);
+            def.print(getPrintingPolicyForDependence(def.isInstantiationDependent()), os, true);
             putTypeRef(out, DeclDb::QueryResult{true}, p_def);
         }
 
         template <typename Ref>
             requires (std::same_as<Ref, ParserTypes::TypeRef> || std::same_as<Ref, ParserTypes::VersionedTypeRef>)
-        void putType(const clang::QualType type, Ref* p_def, std::vector<AnyString>* id_out_ptr = nullptr) const {
+        void putType(const clang::QualType type, Ref* p_def, boost::hash2::xxh3_128* hasher = nullptr) const {
             const bool is_dependent = type->isDependentType();
-            auto policy = getASTContext().getPrintingPolicy();
+            auto policy = getTypePrintingPolicy(type);
             if (!is_dependent)
                 policy.FullyQualifiedName = false; // Preserve the qualifiers supplied by TypeName.
             std::string fqn = is_dependent ? type.getAsString(policy)
                                           : clang::TypeName::getFullyQualifiedName(type, getASTContext(), policy, true);
-            if (id_out_ptr) {
-                if (is_dependent) {
-                    id_out_ptr->emplace_back(std::string_view{"typename"});
-                }
-                else {
-                    id_out_ptr->emplace_back(fqn);
-                }
+            if (hasher) {
+                const std::string fragment = is_dependent ? template_hash.getTypeHash(type) : fqn;
+                hasher->update(fragment.data(), fragment.size());
             }
             // DeclDb resolves generated instantiations to the source template/specialization declaration.
             const DeclDb::QueryResult result = DeclDb::queryType(type);

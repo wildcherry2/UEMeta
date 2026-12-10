@@ -9,7 +9,7 @@
 #include <gtest/gtest.h>
 #include "ProtoAssertions.hpp"
 #include "UEMeta/clang/wrappers/VarDeclWrapper.hpp"
-#include "UEMeta/utility/DeclException.hpp"
+#include "UEMeta/clang/Exception.hpp"
 #include "WrapperTest.hpp"
 #include "clang/AST/DeclTemplate.h"
 
@@ -92,6 +92,34 @@ namespace {
             expectVersioned(type.type_ref().type_name(), name);
         }
     };
+
+    TEST_F(VarDeclWrapperTest, TemplateConstraintsAndRequirementsSurvivePrimaryAndPartialSpecializationSerialization) {
+        const auto variables = parse(R"cpp(
+            template<class T> concept Any = true;
+            template<class T> concept Small = sizeof(T) <= 4;
+            template<Any T> requires Small<T> constexpr int primary = 1;
+            template<class T> constexpr int value = 0;
+            template<Any T> requires Small<T> constexpr int value<T*> = 1;
+        )cpp");
+        ASSERT_EQ(variables.size(), 3u);
+        const auto* primary = serialize(variables[0]);
+        EXPECT_EQ(primary->template_details().parameters(0).constraint(), "Any");
+        EXPECT_EQ(primary->template_details().requirement(), "Small<T>");
+        const auto* value = serialize(variables[1]);
+        EXPECT_FALSE(value->template_details().has_requirement());
+        EXPECT_FALSE(value->template_details().parameters(0).has_constraint());
+        const auto* partial = serialize(variables[2]);
+        EXPECT_EQ(partial->template_details().parameters(0).constraint(), "Any");
+        EXPECT_EQ(partial->template_details().requirement(), "Small<T>");
+
+        const auto changed = parse(R"cpp(
+            template<class T> concept Any = true;
+            template<class T> concept Small = sizeof(T) <= 4;
+            template<Any T> requires (!Small<T>) constexpr int primary = 1;
+        )cpp");
+        ASSERT_EQ(changed.size(), 1u);
+        EXPECT_NE(identity(primary), identity(serialize(changed[0])));
+    }
 
     TEST_F(VarDeclWrapperTest, PreservesMetadataDocumentationInitializerAndArena) {
         const auto variables = parse(R"cpp(namespace Outer::Inner {
@@ -207,6 +235,7 @@ namespace {
         ASSERT_EQ(other_scope.size(), 1u);
         ASSERT_EQ(other_name.size(), 1u);
         const auto* original = serialize(first[0]);
+        UEMeta::DeclDb::reset(); // Compare independent source variants with the same identity.
         const auto* modified = serialize(changed[0]);
         expectId(original->metadata().decl_id(), variableId("::N::stable"));
         expectId(modified->metadata().decl_id(), variableId("::N::stable"));
@@ -288,6 +317,7 @@ namespace {
                 align_bytes { versions { source_versions: "test-version" value: 4 } }
                 fields {
                     name: "field"
+                    local_occurrence_index { versions { source_versions: "test-version" value: 0 } }
                     access { versions { source_versions: "test-version" value: ACCESS_SPECIFIER_PUBLIC } }
                     type_ref { type_ref {
                         type_name { versions { source_versions: "test-version" value: "long" } }
@@ -409,7 +439,7 @@ namespace {
         expectVersioned(count.value(), "3");
         auto expected =
             builtinVariable("::value", "const T", 0, ParserTypes::VAR_STORAGE_CLASS_UNSPECIFIED, ParserTypes::CONSTANT_EVALUATION_CONSTEXPR, "Count");
-        *expected.mutable_metadata()         = metadata("::value", variableId("::valueconst T<typenameint>"), 0);
+        *expected.mutable_metadata()         = metadata("::value", variableId("::valueconst @0<typename,int>"), 0);
         *expected.mutable_template_details() = proto<ParserTypes::TemplateDetails>(R"pb(
             specialization_kind: TEMPLATE_SPECIALIZATION_NONE
             parameters {
@@ -441,9 +471,9 @@ namespace {
         ASSERT_TRUE(llvm::isa<clang::VarTemplatePartialSpecializationDecl>(variables[1]));
         ASSERT_TRUE(llvm::isa<clang::VarTemplateSpecializationDecl>(variables[2]));
         const auto* primary    = serialize(variables[0]);
-        const auto  primary_id = variableId("::selectedconst int<typenameint>");
+        const auto  primary_id = variableId("::selectedconst int<typename,int>");
         expectId(primary->metadata().decl_id(), primary_id);
-        UEMeta::DeclDb::addDeclIdentity(variables[0], primary_id);
+        EXPECT_EQ(UEMeta::DeclDb::queryDecl(primary_id), variables[0]);
         const auto* partial       = serialize(variables[1]);
         const auto* explicit_spec = serialize(variables[2]);
         EXPECT_NE(identity(primary), identity(partial));
@@ -490,7 +520,7 @@ namespace {
         primary_id.putProtoHash(partial_details.mutable_primary_template_decl_id()->mutable_decl_id());
         auto expected_partial                        = builtinVariable("::selected", "const int", 1, ParserTypes::VAR_STORAGE_CLASS_UNSPECIFIED,
                                                                        ParserTypes::CONSTANT_EVALUATION_CONSTEXPR, "1");
-        *expected_partial.mutable_metadata()         = metadata("::selected", variableId("::selectedconst int<typename><typename2>"), 1);
+        *expected_partial.mutable_metadata()         = metadata("::selected", variableId("::selectedconst int<typename><@0 *,2>"), 1);
         *expected_partial.mutable_template_details() = partial_details;
         expectProto(*partial, expected_partial);
 
@@ -509,7 +539,7 @@ namespace {
         primary_id.putProtoHash(explicit_details.mutable_primary_template_decl_id()->mutable_decl_id());
         auto expected_explicit                        = builtinVariable("::selected", "const int", 2, ParserTypes::VAR_STORAGE_CLASS_UNSPECIFIED,
                                                                         ParserTypes::CONSTANT_EVALUATION_CONSTEXPR, "2");
-        *expected_explicit.mutable_metadata()         = metadata("::selected", variableId("::selectedconst int<int3>"), 2);
+        *expected_explicit.mutable_metadata()         = metadata("::selected", variableId("::selectedconst int<int,3>"), 2);
         *expected_explicit.mutable_template_details() = explicit_details;
         expectProto(*explicit_spec, expected_explicit);
     }
@@ -542,6 +572,7 @@ namespace {
         ASSERT_EQ(other_type.size(), 1u);
         ASSERT_EQ(other_parameter.size(), 1u);
         const auto original = identity(serialize(first[0]));
+        UEMeta::DeclDb::reset(); // Compare independent source variants with the same identity.
         EXPECT_EQ(original, identity(serialize(renamed[0])));
         EXPECT_NE(original, identity(serialize(other_type[0])));
         EXPECT_NE(original, identity(serialize(other_parameter[0])));
@@ -573,11 +604,29 @@ namespace {
             expectProto(specialization->template_details().specialized_parameters(index), expected);
         }
         EXPECT_EQ(specialization->template_details().parameters_size(), 0);
-        EXPECT_FALSE(specialization->template_details().has_primary_template_decl_id());
+        ASSERT_TRUE(specialization->template_details().has_primary_template_decl_id());
+        expectId(specialization->template_details().primary_template_decl_id().decl_id(), variableId("::packedint<int...>"));
         EXPECT_EQ(specialization->template_details().specialization_kind(), ParserTypes::TEMPLATE_SPECIALIZATION_EXPLICIT);
-        expectId(specialization->metadata().decl_id(), variableId("::packedint<123>"));
+        expectId(specialization->metadata().decl_id(), variableId("::packedint<1,2,3>"));
         expectVersioned(specialization->default_value(), "6");
         EXPECT_NE(identity(primary), identity(specialization));
+    }
+
+    TEST_F(VarDeclWrapperTest, TemplatePackBoundariesDistinguishValuesAndSkipEmptyPacks) {
+        const auto variables = parse(R"cpp(
+            template<int First, int... Rest> int packed = 0;
+            template<> int packed<0> = 0;
+            template<> int packed<0, 1, 23> = 0;
+            template<> int packed<0, 12, 3> = 0;
+        )cpp");
+        ASSERT_EQ(variables.size(), 4u);
+        expectId(serialize(variables[0])->metadata().decl_id(), variableId("::packedint<int,int...>"));
+        expectId(serialize(variables[1])->metadata().decl_id(), variableId("::packedint<0>"));
+        const auto* first  = serialize(variables[2]);
+        const auto* second = serialize(variables[3]);
+        expectId(first->metadata().decl_id(), variableId("::packedint<0,1,23>"));
+        expectId(second->metadata().decl_id(), variableId("::packedint<0,12,3>"));
+        EXPECT_NE(identity(first), identity(second));
     }
 
     TEST_F(VarDeclWrapperTest, SourceFileAndDocumentationChangeMetadataButNotIdentity) {
@@ -586,6 +635,7 @@ namespace {
         ASSERT_EQ(first.size(), 1u);
         ASSERT_EQ(second.size(), 1u);
         const auto* earlier = serialize(first[0]);
+        UEMeta::DeclDb::reset(); // Compare independent source variants with the same identity.
         const auto* later   = serialize(second[0]);
         auto        expected =
             builtinVariable("::relocated", "int", 0, ParserTypes::VAR_STORAGE_CLASS_UNSPECIFIED, ParserTypes::CONSTANT_EVALUATION_NONE, "1");

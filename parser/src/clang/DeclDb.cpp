@@ -4,18 +4,22 @@
 #include "UEMeta/clang/wrappers/EnumDeclWrapper.hpp"
 #include "UEMeta/clang/wrappers/FunctionDeclWrapper.hpp"
 #include "UEMeta/clang/wrappers/RecordDeclWrapper.hpp"
-#include "UEMeta/utility/DeclException.hpp"
-#include "UEMeta/utility/DeclUtility.hpp"
+#include "UEMeta/clang/Exception.hpp"
+#include "UEMeta/clang/DeclUtility.hpp"
+#include "UEMeta/utility/Serializer.hpp"
 #include "UEMeta/clang/wrappers/VarDeclWrapper.hpp"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Type.h"
 #include "google/protobuf/util/json_util.h"
-#include "UEMeta/clang/ReflectionDb.hpp"
 
 llvm::DenseMap<const clang::Decl*, UEMeta::Hash>                UEMeta::DeclDb::decl_to_identity_map;
 absl::flat_hash_map<UEMeta::Hash, const clang::Decl*>           UEMeta::DeclDb::identity_to_decl_map;
 llvm::DenseMap<const clang::Decl*, llvm::SmallVector<uint64_t>> UEMeta::DeclDb::decl_to_forward_decl_occurrence_map;
 llvm::DenseSet<const clang::Decl*>                              UEMeta::DeclDb::visited_decls;
+
+namespace {
+    llvm::DenseMap<const clang::Decl*, UEMeta::TemplateContext> deferred_template_contexts;
+}
 
 static bool isDeclInFunctionOrMethod(const clang::Decl* decl);
 static bool isDeclInSystemOrStdHeader(const clang::Decl* decl);
@@ -43,7 +47,11 @@ concept TopLevelWrapper = std::same_as<UEMeta::EnumDeclWrapper, T>
 template <TopLevelWrapper T>
 static void serialize(const typename T::WrappedDeclType* decl) {
     const auto arena = std::make_shared<google::protobuf::Arena>();
-    auto       ir    = T(decl, arena).toIntermediateRepresentation();
+    const auto deferred = deferred_template_contexts.find(decl);
+    UEMeta::TemplateContext enclosing = deferred == deferred_template_contexts.end() ? UEMeta::TemplateContext{} : std::move(deferred->second);
+    if (deferred != deferred_template_contexts.end())
+        deferred_template_contexts.erase(deferred);
+    auto ir = T(decl, arena, std::move(enclosing)).toIntermediateRepresentation();
     if (UEMeta::Config::getConfig().getMode() == UEMeta::Config::Mode::Repl) {
         std::string out;
         T::toString(ir, out);
@@ -54,11 +62,26 @@ static void serialize(const typename T::WrappedDeclType* decl) {
     }
 }
 
+void UEMeta::DeclDb::deferTemplateContext(const clang::Decl* decl, const TemplateContext& enclosing) {
+    deferred_template_contexts.try_emplace(decl, enclosing);
+}
+
 void UEMeta::DeclDb::addDeclIdentity(const clang::Decl* decl, const Hash& hash) {
     if (!decl)
         throw DeclException(decl, "Can't addDeclIdentity with null Decl pointer!");
-    decl_to_identity_map.insert({decl, hash});
-    identity_to_decl_map.insert({hash, decl});
+    const auto [it, inserted] = decl_to_identity_map.insert({decl->getCanonicalDecl(), hash});
+    if (!inserted) {
+        if (it->second != hash) {
+            throw DeclException(decl, "Tried to assign a different hash to an already hashed declaration!");
+        }
+        visited_decls.insert(decl);
+        return;
+    }
+    if (auto result = identity_to_decl_map.insert({hash, decl}); !result.second) {
+        const auto* related = result.first->second;
+        decl_to_identity_map.erase(it);
+        throw DeclException(decl, related, "Hash collision in identity_to_decl_map for hash ({}, {})", hash.a, hash.b);
+    }
     visited_decls.insert(decl);
 }
 
@@ -66,12 +89,15 @@ UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryDeclIdentity(const clang::Decl*
     try {
         if (!decl)
             return false;
-        // Function-template references can name an earlier redeclaration, while the maps use the definition.
         if (const auto* function = llvm::dyn_cast<clang::FunctionDecl>(decl)) {
             if (const auto* definition = function->getDefinition())
                 decl = definition;
         }
-        if (const auto decl_hash_it = decl_to_identity_map.find(decl); decl_hash_it != decl_to_identity_map.end()) {
+        else if (const auto* variable = llvm::dyn_cast<clang::VarDecl>(decl)) {
+            if (const auto* definition = variable->getDefinition())
+                decl = definition;
+        }
+        if (const auto decl_hash_it = decl_to_identity_map.find(decl->getCanonicalDecl()); decl_hash_it != decl_to_identity_map.end()) {
             return decl_hash_it->second;
         }
 
@@ -128,7 +154,7 @@ UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryType(clang::QualType type, clan
 
         // Select the source declaration BEFORE querying: a generated instantiation is never
         // a reference target, even if it happens to have a registered hash. Clang's tag
-        // conversion already prefers the definition, matching the keys used by DeclDb.
+        // conversion already prefers the definition, matching the forward-occurrence keys.
         if (const auto* target = type->getAsTagDecl()) {
             if (const auto* record = llvm::dyn_cast<clang::CXXRecordDecl>(target)) {
                 // The pattern is the primary record or selected partial specialization, not
@@ -190,12 +216,13 @@ void UEMeta::DeclDb::serializeIfNeeded(clang::EnumDecl* decl) {
             if (auto* definition = decl->getDefinition()) {
                 addForwardDeclaration(definition);
             }
+            // undefined and unused forward declaration if above condition fails
             return;
         }
 
         return serialize<EnumDeclWrapper>(decl);
     }
-    catch ([[maybe_unused]] DeclException<clang::EnumDecl>& de) {
+    catch (const DeclExceptionBase&) {
         throw;
     }
     catch (std::exception& e) {
@@ -223,9 +250,21 @@ void UEMeta::DeclDb::serializeIfNeeded(clang::VarDecl* decl) {
         if (isDeclInFunctionOrMethod(decl))
             return;
 
+        // An extern declaration can defer to a definition, but extern with an initializer is itself a definition.
+        if (decl->isThisDeclarationADefinition() == clang::VarDecl::DeclarationOnly) {
+            if (auto* definition = decl->getDefinition()) {
+                addForwardDeclaration(definition);
+                return;
+            }
+            // Preserve one declaration when the variable is defined outside this translation unit.
+            if (decl_to_identity_map.contains(decl->getCanonicalDecl())) {
+                return;
+            }
+        }
+
         return serialize<VarDeclWrapper>(decl);
     }
-    catch ([[maybe_unused]] DeclException<clang::VarDecl>& de) {
+    catch (const DeclExceptionBase&) {
         throw;
     }
     catch (std::exception& e) {
@@ -259,12 +298,13 @@ void UEMeta::DeclDb::serializeIfNeeded(clang::RecordDecl* decl) {
             if (auto* definition = decl->getDefinition()) {
                 addForwardDeclaration(definition);
             }
+            // undefined and unused forward declaration if above condition fails
             return;
         }
 
         return serialize<RecordDeclWrapper>(decl);
     }
-    catch ([[maybe_unused]] DeclException<clang::RecordDecl>& de) {
+    catch (const DeclExceptionBase&) {
         throw;
     }
     catch (std::exception& e) {
@@ -278,7 +318,7 @@ void UEMeta::DeclDb::serializeIfNeeded(clang::FunctionDecl* decl) {
             return;
         if (visited_decls.contains(decl))
             return;
-        visited_decls.insert(decl);
+        visited_decls.insert(decl); //todo make above a oneliner with return value
         if (isDeclInSystemOrStdHeader(decl))
             return;
         if (isDeclInSystemOrStdHeader(decl->getTemplateInstantiationPattern()))
@@ -293,45 +333,22 @@ void UEMeta::DeclDb::serializeIfNeeded(clang::FunctionDecl* decl) {
         // Defer prototypes to a known definition, preserving declarations whose bodies are outside this AST.
         if (!decl->isThisDeclarationADefinition()) {
             if (auto* definition = decl->getDefinition()) {
-                addForwardDeclaration(definition);
+                addForwardDeclaration(definition); // we'll serialize the def in a later visit
+                return;
+            }
+            // Clang keeps hidden friend prototypes in dependent classes separate from the namespace declaration.
+            if (decl->getFriendObjectKind() == clang::Decl::FOK_Undeclared && decl->getLexicalDeclContext()->isDependentContext())
+                return;
+            // no definition in this TU, but forward decls of free functions give enough info to serialize, so
+            // serialize if we haven't done so already by returning here if it has a serialized identity
+            if (decl_to_identity_map.contains(decl->getCanonicalDecl())) {
                 return;
             }
         }
 
         return serialize<FunctionDeclWrapper<>>(decl);
     }
-    catch ([[maybe_unused]] DeclException<clang::FunctionDecl>& de) {
-        throw;
-    }
-    catch (std::exception& e) {
-        throw DeclException(decl, "{}", e.what());
-    }
-}
-
-void UEMeta::DeclDb::serializeIfNeeded(clang::NamespaceDecl* decl) {
-    try {
-        if (!decl) return;
-        if (!Config::getConfig().unrealExtensionsEnabled()) return;
-        if (visited_decls.contains(decl))
-            return;
-        visited_decls.insert(decl);
-        if (isDeclInSystemOrStdHeader(decl))
-            return;
-        if (const std::string_view package = ReflectionDb::registerReflectable(decl); package.empty()) return;
-
-        const auto  arena     = std::make_shared<google::protobuf::Arena>();
-        const auto* enum_decl = llvm::dyn_cast_or_null<clang::EnumDecl>(*decl->decls_begin());
-        visited_decls.insert(enum_decl);
-        if (!enum_decl) throw DeclException(decl, "Namespace picked up as reflectable, but it doesn't have an EnumDecl as the only child decl!");
-        auto enum_ir = EnumDeclWrapper(enum_decl, arena).toIntermediateRepresentation();
-        if (std::get_if<0>(&enum_ir)) {
-            throw DeclException(decl, "Reflected namespaced enum is anonymous (unsupported)!");
-        }
-        ParserTypes::TLEnumDeclaration* p_enum = *std::get_if<1>(&enum_ir);
-        p_enum->set_reflected_namespace(true);
-        return EnumDeclWrapper::toFile(std::move(enum_ir), arena);
-    }
-    catch ([[maybe_unused]] DeclException<clang::FunctionDecl>& de) {
+    catch (const DeclExceptionBase&) {
         throw;
     }
     catch (std::exception& e) {
@@ -342,14 +359,16 @@ void UEMeta::DeclDb::serializeIfNeeded(clang::NamespaceDecl* decl) {
 void UEMeta::DeclDb::addForwardDeclaration(clang::Decl* for_decl) {
     const auto* tag      = llvm::dyn_cast_or_null<clang::TagDecl>(for_decl);
     const auto* function = llvm::dyn_cast_or_null<clang::FunctionDecl>(for_decl);
-    if (!(tag && tag->isThisDeclarationADefinition()) && !(function && function->isThisDeclarationADefinition())) {
-        throw DeclException(for_decl, "Failed to addForwardDeclaration because the declaration is not a record, enum or function definition!");
+    const auto* variable = llvm::dyn_cast_or_null<clang::VarDecl>(for_decl);
+    if (!(tag && tag->isThisDeclarationADefinition()) && !(function && function->isThisDeclarationADefinition()) &&
+        !(variable && variable->isThisDeclarationADefinition() == clang::VarDecl::Definition)) {
+        throw DeclException(for_decl, "Failed to addForwardDeclaration because the declaration is not a record, enum, function or variable definition!");
     }
     if (const auto other_decls = decl_to_forward_decl_occurrence_map.find(for_decl); other_decls != decl_to_forward_decl_occurrence_map.end()) {
-        other_decls->second.emplace_back(Detail::DeclWrapperStatics::allocateDeclOccurrence());
+        other_decls->second.emplace_back(allocateDeclOccurrence());
     }
     else {
-        decl_to_forward_decl_occurrence_map.insert({for_decl, {Detail::DeclWrapperStatics::allocateDeclOccurrence()}});
+        decl_to_forward_decl_occurrence_map.insert({for_decl, {allocateDeclOccurrence()}});
     }
 }
 
@@ -361,13 +380,13 @@ void UEMeta::DeclDb::addDeclarationAsVisited(clang::Decl* decl) {
     visited_decls.insert(decl);
 }
 
-void UEMeta::DeclDb::awaitPendingSerializations() { return Detail::DeclWrapperStatics::awaitPendingSerializations(); }
+void UEMeta::DeclDb::awaitPendingSerializations() { return Serializer::getSerializer().awaitPendingSerializations(); }
 
 void UEMeta::DeclDb::serializeForwardDeclarations() {
     const auto arena = std::make_shared<google::protobuf::Arena>();
     auto*      p_msg = google::protobuf::Arena::Create<ParserTypes::ForwardDeclarationList>(arena.get());
     for (auto& decl_list_pair : decl_to_forward_decl_occurrence_map) {
-        if (auto hash = decl_to_identity_map.find(decl_list_pair.first); hash != decl_to_identity_map.end()) {
+        if (auto hash = decl_to_identity_map.find(decl_list_pair.first->getCanonicalDecl()); hash != decl_to_identity_map.end()) {
             auto* p_list = p_msg->add_forward_declarations();
             hash->second.putProtoHash(p_list->mutable_type_id());
             for (const unsigned long long occ_index : decl_list_pair.second) {
@@ -385,16 +404,17 @@ void UEMeta::DeclDb::serializeForwardDeclarations() {
 
     if (Config::getConfig().getMode() == Config::Mode::Repl) {
         std::string out;
-        Detail::DeclWrapperStatics::saveToString(p_msg, out);
+        Serializer::getSerializer().saveToString(p_msg, out);
         std::cout << out << std::endl;
     }
 
     if (!Config::getConfig().getOutputDirectory().isEmptyPath()) {
-        Detail::DeclWrapperStatics::saveToFile(p_msg, arena);
+        Serializer::getSerializer().saveToFile(p_msg, arena);
     }
 }
 
 void UEMeta::DeclDb::reset() {
+    deferred_template_contexts.clear();
     decl_to_identity_map.clear();
     decl_to_forward_decl_occurrence_map.clear();
     identity_to_decl_map.clear();

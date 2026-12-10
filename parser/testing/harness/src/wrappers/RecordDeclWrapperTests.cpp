@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -5,7 +6,7 @@
 
 #include "ProtoAssertions.hpp"
 #include "UEMeta/clang/wrappers/RecordDeclWrapper.hpp"
-#include "UEMeta/utility/DeclException.hpp"
+#include "UEMeta/clang/Exception.hpp"
 #include "WrapperTest.hpp"
 #include "clang/AST/DeclTemplate.h"
 
@@ -36,7 +37,8 @@ namespace {
     }
 
     ParserTypes::Field field(std::optional<std::string_view> name, std::string_view type, std::optional<uint64_t> width,
-                             std::optional<uint64_t> offset, ParserTypes::AccessSpecifier access = ParserTypes::ACCESS_SPECIFIER_PUBLIC) {
+                             std::optional<uint64_t> offset, uint64_t occurrence = 0,
+                             ParserTypes::AccessSpecifier access = ParserTypes::ACCESS_SPECIFIER_PUBLIC) {
         ParserTypes::Field result;
         if (name)
             result.set_name(*name);
@@ -50,6 +52,7 @@ namespace {
             *result.mutable_bit_width() = versioned<ParserTypes::VersionedUint64>(*width);
         if (offset)
             *result.mutable_offset_bits() = versioned<ParserTypes::VersionedUint64>(*offset);
+        *result.mutable_local_occurrence_index() = versioned<ParserTypes::VersionedUint64>(occurrence);
         return result;
     }
 
@@ -57,6 +60,7 @@ namespace {
                                    ParserTypes::VariableStorageClass   storage    = ParserTypes::VAR_STORAGE_CLASS_STATIC,
                                    ParserTypes::ConstantEvaluationKind evaluation = ParserTypes::CONSTANT_EVALUATION_NONE) {
         auto result                                = field(name, type, width, std::nullopt);
+        result.clear_local_occurrence_index();
         *result.mutable_storage_class()            = versioned<ParserTypes::VersionedVariableStorageClass>(storage);
         *result.mutable_constant_evaluation_kind() = versioned<ParserTypes::VersionedConstantEvaluationKind>(evaluation);
         return result;
@@ -90,11 +94,12 @@ namespace {
     }
 
     ParserTypes::BaseSpecifier base(const ParserTypes::TypeRef& type, ParserTypes::AccessSpecifier access, bool is_virtual,
-                                    std::optional<uint64_t> offset) {
+                                    std::optional<uint64_t> offset, uint64_t occurrence = 0) {
         ParserTypes::BaseSpecifier result;
         *result.mutable_type_ref()   = type;
         *result.mutable_access()     = versioned<ParserTypes::VersionedAccessSpecifier>(access);
         *result.mutable_is_virtual() = boolean(is_virtual);
+        *result.mutable_local_occurrence_index() = versioned<ParserTypes::VersionedUint64>(occurrence);
         if (offset)
             *result.mutable_offset() = versioned<ParserTypes::VersionedUint64>(*offset);
         return result;
@@ -158,6 +163,264 @@ namespace {
         }
     };
 
+    TEST_F(RecordDeclWrapperTest, TemplateConstraintsAndRequirementsSurvivePrimaryAndPartialSpecializationSerialization) {
+        const auto records = parse(R"cpp(
+            template<class T> concept Any = true;
+            template<class T> concept Small = sizeof(T) <= 4;
+            template<Any T> requires Small<T> struct Primary {};
+            template<class T> struct Box {};
+            template<Any T> requires Small<T> struct Box<T*> {};
+        )cpp");
+        ASSERT_EQ(records.size(), 3u);
+        const auto* primary = serialize(records[0]);
+        ASSERT_NE(primary, nullptr);
+        EXPECT_EQ(primary->template_details().parameters(0).constraint(), "Any");
+        EXPECT_EQ(primary->template_details().requirement(), "Small<T>");
+        const auto* box = serialize(records[1]);
+        ASSERT_NE(box, nullptr);
+        EXPECT_FALSE(box->template_details().has_requirement());
+        EXPECT_FALSE(box->template_details().parameters(0).has_constraint());
+        const auto* partial = serialize(records[2]);
+        ASSERT_NE(partial, nullptr);
+        EXPECT_EQ(partial->template_details().parameters(0).constraint(), "Any");
+        EXPECT_EQ(partial->template_details().requirement(), "Small<T>");
+
+        const auto changed = parse(R"cpp(
+            template<class T> concept Any = true;
+            template<class T> concept Small = sizeof(T) <= 4;
+            template<Any T> requires (!Small<T>) struct Primary {};
+        )cpp");
+        ASSERT_EQ(changed.size(), 1u);
+        const auto* different = serialize(changed[0]);
+        ASSERT_NE(different, nullptr);
+        EXPECT_NE(primary->metadata().decl_id().SerializeAsString(), different->metadata().decl_id().SerializeAsString());
+    }
+
+    TEST_F(RecordDeclWrapperTest, RenamingAndReorderingTemplatesPreservesRecordAndMemberIdentities) {
+        const auto first = parse(R"cpp(
+            template<class Element, int Length, template<class> class Wrapper, class... Pack>
+            struct Owner {
+                template<class Item> struct Nested {};
+                template<class Argument> void select(Wrapper<Element> (&)[Length], Argument) requires (sizeof...(Pack) > 0);
+            };
+        )cpp");
+        const auto second = parse(R"cpp(
+            template<class X, int N, template<class> class W, class... Rest>
+            struct Owner {
+                template<class Y> void select(W<X> (&)[N], Y) requires (sizeof...(Rest) > 0);
+                template<class Z> struct Nested {};
+            };
+        )cpp");
+        ASSERT_EQ(first.size(), 2u);
+        ASSERT_EQ(second.size(), 2u);
+        const auto* original = serialize(first.front());
+        UEMeta::DeclDb::reset();
+        const auto* renamed = serialize(second.front());
+        ASSERT_NE(original, nullptr);
+        ASSERT_NE(renamed, nullptr);
+        ASSERT_EQ(original->methods_size(), 1);
+        ASSERT_EQ(renamed->methods_size(), 1);
+        EXPECT_NE(original->metadata().qualified_name(), renamed->metadata().qualified_name());
+        expectId(renamed->metadata().decl_id(), UEMeta::Hash{original->metadata().decl_id()});
+        expectProto(renamed->nested_hashes(), original->nested_hashes());
+        expectId(renamed->methods(0).func_id(), UEMeta::Hash{original->methods(0).func_id()});
+    }
+
+    TEST_F(RecordDeclWrapperTest, OutOfLineNestedDefinitionReusesEnclosingTemplateContext) {
+        const auto records = parse(R"cpp(
+            template<class T> struct Owner {
+                struct Nested;
+                template<class V> struct Partial;
+            };
+            template<class U> struct Owner<U>::Nested {};
+            template<class U> template<class V> struct Owner<U>::Partial<V*> {};
+        )cpp");
+        ASSERT_GE(records.size(), 2u);
+        auto* definition = records[1]->getDefinition();
+        ASSERT_NE(definition, nullptr);
+
+        ASSERT_NE(serialize(records.front()), nullptr);
+        UEMeta::DeclDb::serializeIfNeeded(definition);
+        expectRegistered(definition, recordId("::Owner<@0>::Nested"));
+
+        const auto partial = llvm::find_if(records, [](const auto* record) {
+            return llvm::isa<clang::ClassTemplatePartialSpecializationDecl>(record);
+        });
+        ASSERT_NE(partial, records.end());
+        UEMeta::DeclDb::serializeIfNeeded(*partial);
+        expectRegistered(*partial, recordId("::Owner<@0>::Partial<@1 *>", "<typename><@1 *>"));
+    }
+
+    class RecordDeclWrapperDeathTest : public RecordDeclWrapperTest {};
+
+    TEST_F(RecordDeclWrapperDeathTest, ArrayPartialSpecializationSerializesWithFullyQualifiedPrinting) {
+        // Match MetaASTConsumer's production policy as well as the harness default.
+        // Isolate the call: the regression overflows the native stack while printing
+        // the array bound N's enclosing Box<T[N]> specialization recursively.
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        for (bool fully_qualified_policy : {false, true}) {
+            SCOPED_TRACE(fully_qualified_policy);
+            const auto verify_serialization = [this, fully_qualified_policy] {
+                const auto records = parse(R"cpp(
+                    template<class T> struct Box {};
+                    template<class T, int N> struct Box<T[N]> {};
+                )cpp");
+                ASSERT_EQ(records.size(), 2u);
+                ASSERT_TRUE(llvm::isa<clang::ClassTemplatePartialSpecializationDecl>(records[1]));
+
+                auto& context = records[1]->getASTContext();
+                auto policy = context.getPrintingPolicy();
+                policy.FullyQualifiedName = fully_qualified_policy;
+                context.setPrintingPolicy(policy);
+
+                ASSERT_NE(serialize(records[0]), nullptr);
+                const auto* actual = serialize(records[1]);
+                ASSERT_NE(actual, nullptr);
+                EXPECT_EQ(actual->metadata().qualified_name(), "::Box<T[N]>");
+                EXPECT_EQ(actual->template_details().parameters_size(), 2);
+                ASSERT_EQ(actual->template_details().specialized_parameters_size(), 1);
+                const auto& argument = actual->template_details().specialized_parameters(0);
+                EXPECT_EQ(argument.kind(), ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_GENERIC);
+                expectProto(argument.type(), builtin("type-parameter-0-0[N]"));
+                const auto id = recordId("::Box<@0[@1]>", "<typename,int><@0[@1]>");
+                EXPECT_EQ(UEMeta::Hash{actual->metadata().decl_id()}, id);
+                expectRegistered(records[1], id);
+                EXPECT_EQ(context.getPrintingPolicy().FullyQualifiedName, fully_qualified_policy);
+            };
+
+            // Expect successful serialization, so the current crash fails the test
+            // without terminating the rest of the suite.
+            ASSERT_EXIT({
+                verify_serialization();
+                std::_Exit(::testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+            }, ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+        }
+    }
+
+    TEST_F(RecordDeclWrapperDeathTest, ArrayPartialSpecializationPrintsDependentInitializersBodiesAndDefaults) {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        for (bool fully_qualified_policy : {false, true}) {
+            SCOPED_TRACE(fully_qualified_policy);
+            const auto verify_serialization = [this, fully_qualified_policy] {
+                const auto records = parse(R"cpp(
+                    namespace Constants { constexpr int k = 7; }
+                    using Constants::k;
+                    template<class T, template<class> class Predicate> struct Trait {};
+                    template<class T, int N, template<class> class Predicate> struct Trait<T[N], Predicate> {
+                        enum { Value = Predicate<T>::Value };
+                        int count = N;
+                        static constexpr int Width = N;
+                        int concrete = k;
+                        int read(int fallback = N) { return Predicate<T>::Value + fallback; }
+                        // Extent has a fixed value, but printing its template references must still be guarded.
+                        template<int Count = N, template<class> class P = Predicate, class U = T[N], int Extent = sizeof(sizeof(T[N]))>
+                        struct Nested {};
+                    };
+                )cpp");
+                ASSERT_EQ(records.size(), 3u);
+                auto& context = records[0]->getASTContext();
+                auto policy = context.getPrintingPolicy();
+                policy.FullyQualifiedName = fully_qualified_policy;
+                context.setPrintingPolicy(policy);
+                ASSERT_NE(serialize(records[0]), nullptr);
+                const auto* actual = serialize(records[1]);
+                ASSERT_NE(actual, nullptr);
+                EXPECT_EQ(actual->metadata().qualified_name(), "::Trait<T[N], Predicate>");
+                EXPECT_EQ(UEMeta::Hash{actual->metadata().decl_id()},
+                          recordId("::Trait<@0[@1], @2>", "<typename,int,typename<typename>><@0[@1],@2>"));
+                ASSERT_EQ(actual->fields_size(), 4);
+                expectVersioned(actual->fields(0).default_value(), "Predicate<T>::Value");
+                expectVersioned(actual->fields(1).default_value(), "N");
+                expectVersioned(actual->fields(2).default_value(), "N");
+                // A concrete initializer within a dependent record still uses the original FQN policy.
+                expectVersioned(actual->fields(3).default_value(), fully_qualified_policy ? "Constants::k" : "k");
+                ASSERT_EQ(actual->methods_size(), 1);
+                const auto& method = actual->methods(0).common();
+                ASSERT_EQ(method.parameters_size(), 1);
+                expectVersioned(method.parameters(0).default_value(), "N");
+                expectVersioned(method.inline_definition(), "{\n    return Predicate<T>::Value + fallback;\n}\n");
+                EXPECT_EQ(context.getPrintingPolicy().FullyQualifiedName, fully_qualified_policy);
+            };
+            ASSERT_EXIT({
+                verify_serialization();
+                std::_Exit(::testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+            }, ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+        }
+    }
+
+    TEST_F(RecordDeclWrapperDeathTest, DependentArgumentsPreserveStructureAndConcreteScopesInHashes) {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        const auto verify_serialization = [this] {
+            std::vector<UEMeta::Hash> unqualified_policy_ids;
+            for (bool fully_qualified_policy : {false, true}) {
+                SCOPED_TRACE(fully_qualified_policy);
+                UEMeta::DeclDb::reset(); // Each policy is tested against a separate AST of the same declarations.
+                const auto records = parse(R"cpp(
+                    namespace Left { struct Value {}; }
+                    namespace Right { struct Value {}; }
+                    namespace Scope {
+                        template<class T> struct Box {};
+                        template<class T, int N> struct Box<T[N]> {};
+                        template<class T, int N> struct Box<const T[N]> {};
+                        template<class T, int N, int M> struct Box<T[N][M]> {};
+                        template<int N> struct Box<Left::Value[N]> {};
+                        template<int N> struct Box<Right::Value[N]> {};
+                        template<> struct Box<Left::Value> {};
+                        template<> struct Box<Right::Value> {};
+                    }
+                )cpp");
+                ASSERT_EQ(records.size(), 10u);
+                auto& context = records[0]->getASTContext();
+                auto policy = context.getPrintingPolicy();
+                policy.FullyQualifiedName = fully_qualified_policy;
+                context.setPrintingPolicy(policy);
+
+                const std::vector<std::string> names{
+                    fully_qualified_policy ? "Left::Value" : "::Left::Value",
+                    fully_qualified_policy ? "Right::Value" : "::Right::Value", "::Scope::Box<T>", "::Scope::Box<T[N]>",
+                    "::Scope::Box<const T[N]>", "::Scope::Box<T[N][M]>", "::Scope::Box<Left::Value[N]>",
+                    "::Scope::Box<Right::Value[N]>",
+                    fully_qualified_policy ? "Scope::Box<Left::Value>" : "::Scope::Box< ::Left::Value>",
+                    fully_qualified_policy ? "Scope::Box<Right::Value>" : "::Scope::Box< ::Right::Value>"};
+                const std::vector<std::string> signatures{
+                    "", "", "<typename>", "<typename,int><@0[@1]>", "<typename,int><const @0[@1]>",
+                    "<typename,int,int><@0[@1][@2]>", "<int><::Left::Value[@0]>", "<int><::Right::Value[@0]>",
+                    "<::Left::Value>", "<::Right::Value>"};
+                auto hash_names = names;
+                hash_names[2] = "::Scope::Box<@0>";
+                hash_names[3] = "::Scope::Box<@0[@1]>";
+                hash_names[4] = "::Scope::Box<const @0[@1]>";
+                hash_names[5] = "::Scope::Box<@0[@1][@2]>";
+                hash_names[6] = "::Scope::Box<::Left::Value[@0]>";
+                hash_names[7] = "::Scope::Box<::Right::Value[@0]>";
+                for (size_t i = 0; i < records.size(); ++i) {
+                    SCOPED_TRACE(names[i]);
+                    const auto* actual = serialize(records[i]);
+                    ASSERT_NE(actual, nullptr);
+                    EXPECT_EQ(actual->metadata().qualified_name(), names[i]);
+                    const UEMeta::Hash id{actual->metadata().decl_id()};
+                    EXPECT_EQ(id, recordId(hash_names[i], signatures[i]));
+                    if (fully_qualified_policy) {
+                        // Only dependent types override FullyQualifiedName. Concrete types
+                        // retain Clang's original spelling (and therefore its hash inputs).
+                        if (i >= 2 && i < 8)
+                            EXPECT_EQ(id, unqualified_policy_ids[i]);
+                    }
+                    else {
+                        for (const auto& previous : unqualified_policy_ids)
+                            EXPECT_NE(id, previous);
+                        unqualified_policy_ids.push_back(id);
+                    }
+                }
+                EXPECT_EQ(context.getPrintingPolicy().FullyQualifiedName, fully_qualified_policy);
+            }
+        };
+        ASSERT_EXIT({
+            verify_serialization();
+            std::_Exit(::testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+        }, ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+    }
+
     TEST_F(RecordDeclWrapperTest, EmptyRecordsPreserveKindsMetadataIdentityAndArena) {
         const auto records = parse("namespace Outer::Inner { /// Record documentation.\nstruct S {}; class C {}; union U {}; }");
         ASSERT_EQ(records.size(), 3u);
@@ -186,16 +449,16 @@ namespace {
         };)cpp");
         ASSERT_EQ(records.size(), 1u);
         auto expected                    = record("::Layout", 0, ParserTypes::RECORD_KIND_CLASS, 24, 8);
-        *expected.add_fields()           = field("first", "char", 8, 0, ParserTypes::ACCESS_SPECIFIER_PRIVATE);
-        auto counter                     = field("count", "int", 32, 32, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
+        *expected.add_fields()           = field("first", "char", 8, 0, 0, ParserTypes::ACCESS_SPECIFIER_PRIVATE);
+        auto counter                     = field("count", "int", 32, 32, 1, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
         *counter.mutable_is_mutable()    = boolean(true);
         *counter.mutable_documentation() = versioned<ParserTypes::VersionedString>("/// Mutable counter.");
         *counter.mutable_default_value() = versioned<ParserTypes::VersionedString>("6 * 7");
         *expected.add_fields()           = counter;
-        auto value                       = field("value", "const long", 32, 64);
+        auto value                       = field("value", "const long", 32, 64, 2);
         *value.mutable_default_value()   = versioned<ParserTypes::VersionedString>("3");
         *expected.add_fields()           = value;
-        *expected.add_fields()           = field("pointer", "void *", 64, 128);
+        *expected.add_fields()           = field("pointer", "void *", 64, 128, 3);
         expectProto(*serialize(records[0]), expected);
     }
 
@@ -209,6 +472,7 @@ namespace {
         auto expected          = record("::N::Stable", 0, ParserTypes::RECORD_KIND_STRUCT, 4, 4);
         *expected.add_fields() = field("value", "int", 32, 0);
         expectProto(*serialize(first[0]), expected);
+        UEMeta::DeclDb::reset(); // Compare independent source variants with the same identity.
         expected               = record("::N::Stable", 1, ParserTypes::RECORD_KIND_STRUCT, 8, 8);
         *expected.add_fields() = field("value", "double", 64, 0);
         expectProto(*serialize(changed[0]), expected);
@@ -223,8 +487,8 @@ namespace {
         ASSERT_EQ(records.size(), 1u);
         auto expected          = record("::Value", 0, ParserTypes::RECORD_KIND_UNION, 16, 8);
         *expected.add_fields() = field("small", "char", 8, 0);
-        *expected.add_fields() = field("large", "double", 64, 0);
-        *expected.add_fields() = field("values", "int[3]", 96, 0);
+        *expected.add_fields() = field("large", "double", 64, 0, 1);
+        *expected.add_fields() = field("values", "int[3]", 96, 0, 2);
         expectProto(*serialize(records[0]), expected);
     }
 
@@ -235,13 +499,13 @@ namespace {
         const std::vector<std::optional<std::string_view>> names{std::nullopt, "a", std::nullopt, "b", std::nullopt};
         const std::vector<uint64_t>                        widths{1, 3, 2, 4, 0}, offsets{0, 1, 4, 6, 32};
         for (size_t i = 0; i < names.size(); ++i) {
-            auto expected_field                   = field(names[i], "unsigned int", widths[i], offsets[i]);
+            auto expected_field                   = field(names[i], "unsigned int", widths[i], offsets[i], i);
             *expected_field.mutable_is_bitfield() = boolean(true);
             if (i == 3)
                 *expected_field.mutable_default_value() = versioned<ParserTypes::VersionedString>("7");
             *expected.add_fields() = expected_field;
         }
-        *expected.add_fields() = field("tail", "char", 8, 32);
+        *expected.add_fields() = field("tail", "char", 8, 32, 5);
         expectProto(*serialize(records[0]), expected);
     }
 
@@ -272,7 +536,7 @@ namespace {
         // Clang prints arrays with a qualified element spelling but no leading global-scope token.
         const std::vector<std::string> names{"next", "reference", "links"}, types{"const ::N::Node *", "::N::Node &", "N::Node *[2]"};
         for (size_t i = 0; i < names.size(); ++i) {
-            auto item                = field(names[i], types[i], i == 2 ? 128 : 64, i * 64);
+            auto item                = field(names[i], types[i], i == 2 ? 128 : 64, i * 64, i);
             *item.mutable_type_ref() = fieldType(reference(types[i], recordId("::N::Node")));
             *expected.add_fields()   = item;
         }
@@ -294,12 +558,12 @@ namespace {
                                    {"-fms-extensions"});
         ASSERT_EQ(records.size(), 4u);
         auto expected          = record("::Outer", 0, ParserTypes::RECORD_KIND_CLASS, 12, 4);
-        *expected.add_fields() = field("prefix", "char", 8, 0, ParserTypes::ACCESS_SPECIFIER_PRIVATE);
-        *expected.add_fields() = field("first", "int", 32, 32, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
-        *expected.add_fields() = field("inner_prefix", "char", 8, 32, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
-        *expected.add_fields() = field("leaf", "short", 16, 48, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
-        *expected.add_fields() = field("other", "unsigned short", 16, 48, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
-        *expected.add_fields() = field("suffix", "char", 8, 64);
+        *expected.add_fields() = field("prefix", "char", 8, 0, 0, ParserTypes::ACCESS_SPECIFIER_PRIVATE);
+        *expected.add_fields() = field("first", "int", 32, 32, 1, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
+        *expected.add_fields() = field("inner_prefix", "char", 8, 32, 2, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
+        *expected.add_fields() = field("leaf", "short", 16, 48, 3, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
+        *expected.add_fields() = field("other", "unsigned short", 16, 48, 4, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
+        *expected.add_fields() = field("suffix", "char", 8, 64, 5);
         const auto before      = outputFiles();
         expectProto(*serialize(records[0]), expected);
         for (size_t i = 1; i < records.size(); ++i)
@@ -312,11 +576,11 @@ namespace {
         ASSERT_EQ(records.size(), 3u);
         auto expected          = record("::Outer", 0, ParserTypes::RECORD_KIND_STRUCT, 12, 4);
         *expected.add_fields() = field("prefix", "char", 8, 0);
-        auto value             = field("value", "", 64, 32);
+        auto value             = field("value", "", 64, 32, 1);
         auto embedded          = anonymousRecord(1, ParserTypes::RECORD_KIND_STRUCT, 8, 4);
         *embedded.add_fields() = field("tag", "char", 8, 0);
-        *embedded.add_fields() = field("x", "int", 32, 32);
-        *embedded.add_fields() = field("y", "float", 32, 32);
+        *embedded.add_fields() = field("x", "int", 32, 32, 1);
+        *embedded.add_fields() = field("y", "float", 32, 32, 2);
         value.mutable_type_ref()->clear_type_ref();
         *value.mutable_type_ref()->mutable_anon_record() = embedded;
         *expected.add_fields()                                                                 = value;
@@ -335,11 +599,11 @@ namespace {
         ASSERT_EQ(records.size(), 2u);
         auto expected                  = record("::Outer", 0, ParserTypes::RECORD_KIND_STRUCT, 16, 8);
         *expected.add_fields()         = field("prefix", "long long", 64, 0);
-        *expected.add_fields()         = field("pad", "short", 16, 64);
-        auto padding                   = field(std::nullopt, "unsigned short", 3, 80);
+        *expected.add_fields()         = field("pad", "short", 16, 64, 1);
+        auto padding                   = field(std::nullopt, "unsigned short", 3, 80, 2);
         *padding.mutable_is_bitfield() = boolean(true);
         *expected.add_fields()         = padding;
-        auto leaf                      = field("leaf", "unsigned short", 4, 83);
+        auto leaf                      = field("leaf", "unsigned short", 4, 83, 3);
         *leaf.mutable_is_bitfield()    = boolean(true);
         *expected.add_fields()         = leaf;
         expectProto(*serialize(records[0]), expected);
@@ -352,8 +616,8 @@ namespace {
         auto expected          = record("::Outer", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt);
         *expected.add_fields() = field("prefix", "char", std::nullopt, std::nullopt);
         // The valid nested union still supplies type widths, but no absolute instance offsets.
-        *expected.add_fields() = field("x", "int", 32, std::nullopt);
-        *expected.add_fields() = field("y", "short", 16, std::nullopt);
+        *expected.add_fields() = field("x", "int", 32, std::nullopt, 1);
+        *expected.add_fields() = field("y", "short", 16, std::nullopt, 2);
         expectProto(*serialize(records[0]), expected);
     }
 
@@ -364,7 +628,7 @@ namespace {
         const std::vector<std::string> names{"pointer", "reference", "array"}, leaf_names{"x", "y", "z"}, types{"int", "short", "char"};
         const std::vector<uint64_t>    widths{64, 64, 24}, sizes{4, 2, 1};
         for (size_t i = 0; i < names.size(); ++i) {
-            auto item              = field(names[i], "", widths[i], i * 64);
+            auto item              = field(names[i], "", widths[i], i * 64, i);
             auto embedded          = anonymousRecord(1 + i, ParserTypes::RECORD_KIND_STRUCT, sizes[i], sizes[i]);
             *embedded.add_fields() = field(leaf_names[i], types[i], sizes[i] * 8, 0);
             item.mutable_type_ref()->clear_type_ref();
@@ -403,7 +667,7 @@ namespace {
         auto value                = field("value", "::Outer::Inner", 8, 0);
         *value.mutable_type_ref() = fieldType(reference("::Outer::Inner", recordId("::Outer::Inner")));
         *expected.add_fields()    = value;
-        auto mode                 = field("mode", "::Outer::Mode", 8, 8);
+        auto mode                 = field("mode", "::Outer::Mode", 8, 8, 1);
         *mode.mutable_type_ref()  = fieldType(reference("::Outer::Mode", enumId("::Outer::Mode")));
         *expected.add_fields()    = mode;
         const auto before         = outputFiles();
@@ -446,18 +710,18 @@ namespace {
         early_type.set_forward_decl_index(1);
         *early.mutable_type_ref() = fieldType(early_type);
         *expected.add_fields()    = early;
-        auto late                 = field("after", "::Outer::Later *", 64, 64);
+        auto late                 = field("after", "::Outer::Later *", 64, 64, 1);
         *late.mutable_type_ref()  = fieldType(reference("::Outer::Later *", recordId("::Outer::Later")));
         *expected.add_fields()    = late;
-        auto unknown              = field("unknown", "::Outer::Missing *", 64, 128);
+        auto unknown              = field("unknown", "::Outer::Missing *", 64, 128, 2);
         *unknown.mutable_type_ref()->mutable_type_ref()->mutable_is_builtin_or_template() = boolean(false);
         *expected.add_fields() = unknown;
-        early                  = field("early", "::Outer::Mode", 32, 192);
+        early                  = field("early", "::Outer::Mode", 32, 192, 3);
         early_type             = builtin("::Outer::Mode");
         early_type.set_forward_decl_index(3);
         *early.mutable_type_ref() = fieldType(early_type);
         *expected.add_fields()    = early;
-        late                      = field("late", "::Outer::Mode", 32, 224);
+        late                      = field("late", "::Outer::Mode", 32, 224, 4);
         *late.mutable_type_ref()  = fieldType(reference("::Outer::Mode", enumId("::Outer::Mode")));
         *expected.add_fields()    = late;
         expectProto(*serialize(records[0]), expected);
@@ -477,7 +741,7 @@ namespace {
         };)cpp");
         ASSERT_EQ(records.size(), 1u);
         auto expected          = record("::Owner", 0, ParserTypes::RECORD_KIND_CLASS, 2, 1);
-        *expected.add_fields() = field("first", "char", 8, 0, ParserTypes::ACCESS_SPECIFIER_PRIVATE);
+        *expected.add_fields() = field("first", "char", 8, 0, 0, ParserTypes::ACCESS_SPECIFIER_PRIVATE);
         for (const auto name : {"A", "B"}) {
             auto constant =
                 staticField(name, "unsigned short", std::nullopt, ParserTypes::VAR_STORAGE_CLASS_STATIC, ParserTypes::CONSTANT_EVALUATION_CONSTEXPR);
@@ -488,7 +752,7 @@ namespace {
                 versioned<ParserTypes::VersionedString>(std::string_view{name} == "A" ? "/// An enum value." : "/// Another enum value.");
             *expected.add_fields() = constant;
         }
-        *expected.add_fields() = field("last", "char", 8, 8);
+        *expected.add_fields() = field("last", "char", 8, 8, 1);
         const auto before      = outputFiles();
         expectProto(*serialize(records[0]), expected);
         EXPECT_EQ(outputFiles(), before);
@@ -531,7 +795,7 @@ namespace {
         *constant.mutable_access()        = versioned<ParserTypes::VersionedAccessSpecifier>(ParserTypes::ACCESS_SPECIFIER_PROTECTED);
         *constant.mutable_default_value() = versioned<ParserTypes::VersionedString>("3");
         *expected.add_fields()            = constant;
-        *expected.add_fields()            = field("value", "int", 32, 0, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
+        *expected.add_fields()            = field("value", "int", 32, 0, 0, ParserTypes::ACCESS_SPECIFIER_PROTECTED);
         expectProto(*serialize(records[0]), expected);
     }
 
@@ -594,33 +858,64 @@ namespace {
         EXPECT_EQ(outputFiles(), before);
     }
 
-    TEST_F(RecordDeclWrapperTest, NonVirtualAndVirtualBasesUseByteOffsetsAndDeclaredAccess) {
-        const auto records = parse("struct Left { int l; }; struct Right { int r; }; struct Virtual { int v; }; class Derived : Left, protected "
-                                   "Right, public virtual Virtual { public: int own; };");
+    TEST_F(RecordDeclWrapperTest, NonVirtualBasesUseByteOffsetsAndDeclaredAccess) {
+        const auto records = parse("struct Left { int l; }; struct Right { int r; }; struct Third { int t; }; class Derived : Left, protected "
+                                   "Right, public Third { public: int own; };");
         ASSERT_EQ(records.size(), 4u);
         for (size_t i = 0; i < 3; ++i)
             ASSERT_NE(serialize(records[i]), nullptr);
-        // Windows layout: Left@0, Right@4, vbptr@8, own@16, Virtual@24; alignment 8.
-        auto expected          = record("::Derived", 3, ParserTypes::RECORD_KIND_CLASS, 32, 8);
+        auto expected          = record("::Derived", 3, ParserTypes::RECORD_KIND_CLASS, 16, 4);
         *expected.add_bases()  = base(reference("::Left", recordId("::Left")), ParserTypes::ACCESS_SPECIFIER_PRIVATE, false, 0);
-        *expected.add_bases()  = base(reference("::Right", recordId("::Right")), ParserTypes::ACCESS_SPECIFIER_PROTECTED, false, 4);
-        *expected.add_bases()  = base(reference("::Virtual", recordId("::Virtual")), ParserTypes::ACCESS_SPECIFIER_PUBLIC, true, 24);
-        *expected.add_fields() = field("own", "int", 32, 128);
+        *expected.add_bases()  = base(reference("::Right", recordId("::Right")), ParserTypes::ACCESS_SPECIFIER_PROTECTED, false, 4, 1);
+        *expected.add_bases()  = base(reference("::Third", recordId("::Third")), ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, 8, 2);
+        *expected.add_fields() = field("own", "int", 32, 96);
         expectProto(*serialize(records[3]), expected);
+    }
+
+    TEST_F(RecordDeclWrapperTest, VirtualInheritanceIsRejectedEvenWithoutDeclaredMethodsOrKnownLayout) {
+        for (const auto* target : {"--target=x86_64-pc-windows-msvc", "--target=i686-pc-windows-msvc",
+                                   "--target=x86_64-unknown-linux-gnu", "--target=i686-unknown-linux-gnu"}) {
+            SCOPED_TRACE(target);
+            UEMeta::DeclDb::reset(); // Each target has its own AST of the same declarations.
+            const auto records = parse(R"cpp(
+                struct Base { int value; };
+                struct Left : virtual Base {};
+                struct Right : virtual Base {};
+                struct Diamond : Left, Right {};
+                struct Further : Left {};
+                template<class T> struct Known : virtual Base { T value; };
+                template<class T> struct Dependent : virtual T {};
+            )cpp", {target});
+            ASSERT_EQ(records.size(), 7u);
+            ASSERT_NE(serialize(records[0]), nullptr);
+            for (std::size_t index = 1; index < records.size(); ++index) {
+                SCOPED_TRACE(index);
+                try {
+                    (void)serialize(records[index]);
+                    ADD_FAILURE() << "Expected virtual inheritance to be rejected";
+                }
+                catch (const RecordError& error) {
+                    EXPECT_NE(std::string_view{error.what()}.find("Virtual inheritance is not supported."), std::string_view::npos);
+                }
+                // Failed records must not become reference targets with partial metadata.
+                EXPECT_FALSE(std::holds_alternative<UEMeta::Hash>(UEMeta::DeclDb::queryDeclIdentity(records[index])));
+            }
+        }
     }
 
     TEST_F(RecordDeclWrapperTest, DependentBasesKeepPacksAndUnknownTypesWithoutLayout) {
         const auto records = parse("struct Known {}; template<class T, class... Bases> struct Derived : Known, T, Bases... {};");
         ASSERT_EQ(records.size(), 2u);
         // Known deliberately is not serialized: references must not invent identities.
-        auto expected = record("::Derived<T, Bases...>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typenametypename...>");
+        auto expected = record("::Derived<T, Bases...>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typename,typename...>");
+        recordId("::Derived<@0, @1...>", "<typename,typename...>").putProtoHash(expected.mutable_metadata()->mutable_decl_id());
         *expected.mutable_template_details()->add_parameters() = typeParameter("T");
         *expected.mutable_template_details()->add_parameters() = typeParameter("Bases", true);
         auto known                                             = builtin("::Known");
         known.set_is_builtin_or_template(false);
         *expected.add_bases() = base(known, ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, std::nullopt);
-        *expected.add_bases() = base(builtin("type-parameter-0-0"), ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, std::nullopt);
-        *expected.add_bases() = base(builtin("type-parameter-0-1..."), ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, std::nullopt);
+        *expected.add_bases() = base(builtin("type-parameter-0-0"), ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, std::nullopt, 1);
+        *expected.add_bases() = base(builtin("type-parameter-0-1..."), ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, std::nullopt, 2);
         expectProto(*serialize(records[1]), expected);
     }
 
@@ -630,7 +925,7 @@ namespace {
         ASSERT_NE(serialize(records[0]), nullptr);
         auto expected = record("::Derived", 1, ParserTypes::RECORD_KIND_STRUCT, 16, 8);
         *expected.add_bases() =
-            base(reference("::Base<double>", recordId("::Base<T>", "<typename>")), ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, 0);
+            base(reference("::Base<double>", recordId("::Base<@0>", "<typename>")), ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, 0);
         *expected.add_fields() = field("tail", "char", 8, 64);
         expectProto(*serialize(records[1]), expected);
     }
@@ -666,7 +961,8 @@ namespace {
             enum { Count = N + 1 };
         };)cpp");
         ASSERT_EQ(records.size(), 3u);
-        auto expected = record("::Dependent<T, N>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typenameint>");
+        auto expected = record("::Dependent<T, N>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typename,int>");
+        recordId("::Dependent<@0, @1>", "<typename,int>").putProtoHash(expected.mutable_metadata()->mutable_decl_id());
         *expected.mutable_template_details() = proto<ParserTypes::TemplateDetails>(R"pb(
             parameters { kind: TEMPLATE_PARAMETER_KIND_CLASS type { type_name { versions { source_versions: "test-version" value: "T" } } is_builtin_or_template: true } }
             parameters { kind: TEMPLATE_PARAMETER_KIND_NON_TYPE name { versions { source_versions: "test-version" value: "N" } } type { type_name { versions { source_versions: "test-version" value: "int" } } is_builtin_or_template: true } }
@@ -674,17 +970,18 @@ namespace {
         auto value                           = field("value", "type-parameter-0-0", std::nullopt, std::nullopt);
         *value.mutable_default_value()       = versioned<ParserTypes::VersionedString>("T{}");
         *expected.add_fields()               = value;
-        auto bits                            = field("known", "unsigned int", 3, std::nullopt);
+        auto bits                            = field("known", "unsigned int", 3, std::nullopt, 1);
         *bits.mutable_is_bitfield()          = boolean(true);
         *expected.add_fields()               = bits;
         bits.set_name("dependent");
         bits.clear_bit_width();
+        *bits.mutable_local_occurrence_index() = versioned<ParserTypes::VersionedUint64>(2);
         *expected.add_fields() = bits;
-        *expected.add_fields() = field("raised", "int", std::nullopt, std::nullopt);
-        *expected.add_fields() = field("other", "type-parameter-0-0", std::nullopt, std::nullopt);
+        *expected.add_fields() = field("raised", "int", std::nullopt, std::nullopt, 3);
+        *expected.add_fields() = field("other", "type-parameter-0-0", std::nullopt, std::nullopt, 4);
         auto embedded          = anonymousRecord(1, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt);
         *embedded.add_fields() = field("retained", "type-parameter-0-0", std::nullopt, std::nullopt);
-        value                  = field("embedded", "", std::nullopt, std::nullopt);
+        value                  = field("embedded", "", std::nullopt, std::nullopt, 5);
         value.mutable_type_ref()->clear_type_ref();
         *value.mutable_type_ref()->mutable_anon_record() = embedded;
         *expected.add_fields()                                                                 = value;
@@ -698,11 +995,21 @@ namespace {
     TEST_F(RecordDeclWrapperTest, PrimaryPartialAndExplicitSpecializationsHaveDistinctIdentitiesAndDetails) {
         const auto records = parse("template<class T> struct Box {}; template<class T> struct Box<T*> {}; template<> struct Box<int> {};");
         ASSERT_EQ(records.size(), 3u);
-        const auto primary_id = recordId("::Box<T>", "<typename>");
+        const auto* partial_decl = llvm::cast<clang::ClassTemplatePartialSpecializationDecl>(records[1]);
+        const auto canonical = partial_decl->getTemplateArgs().get(0).getAsType();
+        EXPECT_EQ(canonical->getPointeeType()->castAs<clang::TemplateTypeParmType>()->getDecl(), nullptr);
+        const auto* written_args = partial_decl->getTemplateArgsAsWritten();
+        ASSERT_NE(written_args, nullptr);
+        const auto written = written_args->arguments().front().getTypeSourceInfo()->getType();
+        EXPECT_EQ(written->getPointeeType()->castAs<clang::TemplateTypeParmType>()->getDecl(), partial_decl->getTemplateParameters()->getParam(0));
+
+        const auto primary_id = recordId("::Box<@0>", "<typename>");
         auto       primary    = record("::Box<T>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typename>");
+        primary_id.putProtoHash(primary.mutable_metadata()->mutable_decl_id());
         *primary.mutable_template_details()->add_parameters() = typeParameter("T");
         expectProto(*serialize(records[0]), primary);
-        auto  partial = record("::Box<T *>", 1, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typename><typename>");
+        auto  partial = record("::Box<T *>", 1, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt);
+        recordId("::Box<@0 *>", "<typename><@0 *>").putProtoHash(partial.mutable_metadata()->mutable_decl_id());
         auto* details = partial.mutable_template_details();
         details->set_specialization_kind(ParserTypes::TEMPLATE_SPECIALIZATION_EXPLICIT);
         *details->add_parameters()                   = typeParameter("T");
@@ -747,8 +1054,8 @@ namespace {
         ASSERT_NE(primary, nullptr);
         ASSERT_NE(serialize(records[0]), nullptr);
         ASSERT_NE(serialize(records[1]), nullptr);
-        const auto primary_id = recordId("::Box<T>", "<typename>");
-        const auto partial_id = recordId("::Box<T *>", "<typename><typename>");
+        const auto primary_id = recordId("::Box<@0>", "<typename>");
+        const auto partial_id = recordId("::Box<@0 *>", "<typename><@0 *>");
         unsigned   count      = 0;
         for (auto* specialization : primary->specializations()) {
             const auto argument         = specialization->getTemplateArgs().get(0).getAsType();
@@ -783,7 +1090,9 @@ namespace {
     TEST_F(RecordDeclWrapperTest, NumericTemplateArgumentsAndDefaultsAreCorrectAndAffectIdentity) {
         const auto records = parse("template<int N = 2> struct Count {}; template<> struct Count<3> {}; template<> struct Count<4> {};");
         ASSERT_EQ(records.size(), 3u);
-        auto expected                        = record("::Count<N>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<int>");
+        const auto primary_id                = recordId("::Count<@0>", "<int>");
+        auto expected                        = record("::Count<N>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt);
+        primary_id.putProtoHash(expected.mutable_metadata()->mutable_decl_id());
         *expected.mutable_template_details() = proto<ParserTypes::TemplateDetails>(R"pb(
             parameters {
                 kind: TEMPLATE_PARAMETER_KIND_NON_TYPE
@@ -798,7 +1107,7 @@ namespace {
             expected         = record("::Count<" + value + ">", i, ParserTypes::RECORD_KIND_STRUCT, 1, 1, "<" + value + ">");
             auto* details    = expected.mutable_template_details();
             details->set_specialization_kind(ParserTypes::TEMPLATE_SPECIALIZATION_EXPLICIT);
-            *details->mutable_primary_template_decl_id() = reference("Count", recordId("::Count<N>", "<int>"));
+            *details->mutable_primary_template_decl_id() = reference("Count", primary_id);
             auto* argument                               = details->add_specialized_parameters();
             argument->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_VALUE);
             *argument->mutable_value() = versioned<ParserTypes::VersionedString>(value);
@@ -832,7 +1141,7 @@ namespace {
             SCOPED_TRACE(names[i]);
             const auto& method = actual->methods(i);
             EXPECT_EQ(method.name(), names[i]);
-            expectId(method.func_id(), recordId("::Derived::" + names[i], i == 0 ? " const" : ""));
+            expectId(method.func_id(), recordId("::Derived::" + names[i], i == 0 ? "() const" : "()"));
             EXPECT_EQ(method.GetArena(), arena.get());
             expectProto(method.is_const(), boolean(i == 0));
             expectProto(method.is_volatile(), boolean(false));
@@ -842,9 +1151,9 @@ namespace {
             EXPECT_EQ(method.common().kind(), i == 3   ? ParserTypes::FUNCTION_KIND_DESTRUCTOR
                                               : i == 1 ? ParserTypes::FUNCTION_KIND_STATIC_MEMBER
                                                        : ParserTypes::FUNCTION_KIND_MEMBER);
-            EXPECT_EQ(method.common().definition_kind(), i == 3   ? ParserTypes::FUNCTION_DEFINITION_DEFAULTED
-                                                         : i == 2 ? ParserTypes::FUNCTION_DEFINITION_DELETED
-                                                                  : ParserTypes::FUNCTION_DEFINITION_NORMAL);
+            expectVersioned(method.common().definition_kind(), i == 3   ? ParserTypes::FUNCTION_DEFINITION_DEFAULTED
+                                                              : i == 2 ? ParserTypes::FUNCTION_DEFINITION_DELETED
+                                                                       : ParserTypes::FUNCTION_DEFINITION_NORMAL);
             expectVersioned(method.common().storage_class(),
                             i == 1 ? ParserTypes::FUN_VAR_STORAGE_CLASS_STATIC : ParserTypes::FUN_VAR_STORAGE_CLASS_UNSPECIFIED);
             expectVersioned(method.common().consteval_kind(), ParserTypes::CONSTANT_EVALUATION_NONE);
@@ -859,14 +1168,17 @@ namespace {
                 expectProto(method.common().return_type(), versionedRef(builtin(i == 0 ? "int" : "void")));
             }
             if (i == 0 || i == 3) {
-                expectVersioned(method.vtable_offset(), 0);
-                expectVersioned(method.vtable_index(), i == 0 ? 1 : 0);
+                ASSERT_TRUE(method.has_virtual_dispatch());
+                const auto& dispatch = method.virtual_dispatch();
+                ASSERT_EQ(dispatch.kind_case(), ParserTypes::VirtualDispatchInfo::kSimple);
+                EXPECT_EQ(dispatch.GetArena(), arena.get());
+                EXPECT_EQ(dispatch.simple().GetArena(), arena.get());
+                expectVersioned(dispatch.simple().vtable_index(), i == 0 ? 1 : 0);
             }
             else {
-                EXPECT_FALSE(method.has_vtable_offset());
-                EXPECT_FALSE(method.has_vtable_index());
+                EXPECT_FALSE(method.has_virtual_dispatch());
             }
-            EXPECT_EQ(UEMeta::DeclDb::queryDecl(recordId("::Derived::" + names[i], i == 0 ? " const" : "")), nullptr);
+            EXPECT_EQ(UEMeta::DeclDb::queryDecl(recordId("::Derived::" + names[i], i == 0 ? "() const" : "()")), nullptr);
         }
         EXPECT_EQ(outputFiles(), before);
     }
@@ -881,13 +1193,12 @@ namespace {
         ASSERT_EQ(actual->methods_size(), 1);
         const auto& method = actual->methods(0);
         EXPECT_EQ(method.name(), "get");
-        expectId(method.func_id(), recordId("::Abstract<T>::get", " const"));
+        expectId(method.func_id(), recordId("::Abstract<@0>::get", "() const"));
         expectVersioned(method.virtuality(), ParserTypes::FUNCTION_VIRTUALITY_PURE);
         expectProto(method.is_const(), boolean(true));
         ASSERT_TRUE(method.common().has_return_type());
         expectProto(method.common().return_type(), versionedRef(builtin("T")));
-        EXPECT_FALSE(method.has_vtable_index());
-        EXPECT_FALSE(method.has_vtable_offset());
+        EXPECT_FALSE(method.has_virtual_dispatch());
     }
 
     TEST_F(RecordDeclWrapperTest, UnsetMemberAccessUsesTheOwningRecordDefault) {
@@ -898,7 +1209,7 @@ namespace {
             auto expected =
                 record(i == 0 ? "::Class" : "::Struct", i, i == 0 ? ParserTypes::RECORD_KIND_CLASS : ParserTypes::RECORD_KIND_STRUCT, 4, 4);
             *expected.add_fields() =
-                field("value", "int", 32, 0, i == 0 ? ParserTypes::ACCESS_SPECIFIER_PRIVATE : ParserTypes::ACCESS_SPECIFIER_PUBLIC);
+                field("value", "int", 32, 0, 0, i == 0 ? ParserTypes::ACCESS_SPECIFIER_PRIVATE : ParserTypes::ACCESS_SPECIFIER_PUBLIC);
             expectProto(*serialize(records[i]), expected);
         }
     }
@@ -928,7 +1239,7 @@ namespace {
         ASSERT_EQ(actual->methods_size(), 1);
         const auto& method = actual->methods(0);
         EXPECT_EQ(method.name(), "method");
-        expectId(method.func_id(), recordId("::Owner::method", "T<typename>"));
+        expectId(method.func_id(), recordId("::Owner::method", "(@0)<typename> -> void"));
         ASSERT_EQ(method.common().parameters_size(), 1);
         expectVersioned(method.common().parameters(0).name(), "input");
         expectProto(method.common().parameters(0).type_ref(), builtin("T"));
@@ -937,7 +1248,7 @@ namespace {
         expectProto(method.common().template_details(), details);
         EXPECT_EQ(method.GetArena(), arena.get());
         auto expected = record("::Owner", 0, ParserTypes::RECORD_KIND_STRUCT, 1, 1);
-        nestedHash(expected, recordId("::Owner::Nested<T>", "<typename>"));
+        nestedHash(expected, recordId("::Owner::Nested<@0>", "<typename>"));
         expectProto(actual->nested_hashes(), expected.nested_hashes());
         EXPECT_EQ(actual->bases_size(), 0);
         EXPECT_FALSE(actual->has_template_details());
@@ -949,7 +1260,7 @@ namespace {
         ASSERT_FALSE(llvm::isa<clang::CXXRecordDecl>(records[0]));
         auto expected          = record("::Packet", 0, ParserTypes::RECORD_KIND_STRUCT, 4, 4);
         *expected.add_fields() = field("length", "int", 32, 0);
-        *expected.add_fields() = field("bytes", "unsigned char[]", std::nullopt, 32);
+        *expected.add_fields() = field("bytes", "unsigned char[]", std::nullopt, 32, 1);
         expectProto(*serialize(records[0]), expected);
     }
 
