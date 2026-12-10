@@ -9,6 +9,7 @@ from re import RegexFlag
 from typing import final, cast
 
 from utility.execute import ExecuteOutputOptions, execute, ExecuteException
+from subprocess import run
 
 _REMOTE_LINE = re.compile(r"^(?P<remote_name>\S+)\s+(?P<remote_url>.+?)\s+\((?P<supported_action>fetch|push)\)$")
 
@@ -20,6 +21,16 @@ def _repo_name_from_url(url: str) -> str:
     if not name:
         raise Exception(f"Could not parse directory name from url: {url}")
     return name
+
+def _is_windows_mount(path: PathLike) -> bool:
+    result = run(
+        ["stat", "-f", "-c", "%T", path],
+        capture_output=True,
+        text=True,
+        check=True
+    )
+    fs_type = result.stdout.strip()
+    return fs_type in ("v9fs", "9p", "drvfs", "msdos", "ntfs")
 
 class CloneException(ExecuteException):
     def __init__(self, branch: str, url: str, root: Path, msg: str, return_code: int = 1,
@@ -51,6 +62,10 @@ class Git:
     def __init__(self, init_in: PathLike, url: str):
         if shutil.which("git") is None:
             raise Exception("'git' command not found!")
+
+        if sys.platform == "linux" and _is_windows_mount(init_in):
+            logging.warning("Detected WSL setup reading scripts and intermediate files from Windows drives. "
+                            "Performance will be atrocious. Only use directories in the WSL container!")
 
         self.root = Path(init_in).resolve() / _repo_name_from_url(url)
         self.root.mkdir(parents=True, exist_ok=True)
