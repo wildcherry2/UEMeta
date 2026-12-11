@@ -1,190 +1,191 @@
 {
   "version": 6,
-  "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 25,
-    "patch": 0
-  },
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
   "configurePresets": [
     {
-      "name": "base",
+      "name": "windows-base",
       "hidden": true,
-      "binaryDir": "${sourceDir}/intermediate/build/${hostSystemName}/${presetName}",
-      "cacheVariables": {
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
-      }
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": { "CMAKE_EXPORT_COMPILE_COMMANDS": "ON" }
     },
     {
-      "name": "vs2026",
-      "displayName": "Visual Studio 2026",
-      "inherits": "base",
+      "name": "windows-vs2026",
+      "inherits": "windows-base",
       "generator": "Visual Studio 18 2026",
       "architecture": "x64",
-      "cacheVariables": {
-        "CMAKE_CONFIGURATION_TYPES": "Debug;Release"
-      },
-      "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Windows"
-      }
+      "binaryDir": "${sourceDir}/intermediate/build/Windows/vs2026",
+      "cacheVariables": { "CMAKE_CONFIGURATION_TYPES": "Debug;Release" }
     },
     {
-      "name": "ninja-debug",
-      "displayName": "Ninja Debug",
-      "inherits": "base",
+      "name": "windows-ninja-debug",
+      "inherits": "windows-base",
       "generator": "Ninja",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      }
+      "binaryDir": "${sourceDir}/intermediate/build/Windows/ninja-debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
     },
     {
-      "name": "ninja-release",
-      "displayName": "Ninja Release",
-      "inherits": "base",
+      "name": "windows-ninja-release",
+      "inherits": "windows-base",
       "generator": "Ninja",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
-      }
+      "binaryDir": "${sourceDir}/intermediate/build/Windows/ninja-release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
-      "name": "testing",
-      "displayName": "Testing",
-      "inherits": "ninja-release",
-      "cacheVariables": {
-        "UEMETA_ENABLE_TESTING": "ON"
-      }
+      "name": "windows-testing",
+      "inherits": "windows-base",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/intermediate/build/Windows/testing",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "UEMETA_ENABLE_TESTING": "ON" }
     },
     {
       "name": "linux-base",
       "hidden": true,
-      "inherits": "base",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/intermediate/build/Linux/${presetName}",
-      "cacheVariables": {
-        "CMAKE_C_COMPILER": "clang",
-        "CMAKE_CXX_COMPILER": "clang++"
-      },
-      "vendor": {
-        "jetbrains.com/clion": {
-          "toolchain": "WSL"
-        }
-      }
+      "cacheVariables": { "CMAKE_EXPORT_COMPILE_COMMANDS": "ON", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
     },
     {
-      "name": "linux-debug",
-      "displayName": "Linux Debug",
-      "description": "Debug parser using Clang and Ninja on Linux or CLion's WSL toolchain",
+      "name": "linux-wsl-base",
+      "hidden": true,
       "inherits": "linux-base",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      }
+      "condition": { "type": "matches", "string": "${hostSystemName}:$penv{WSL_DISTRO_NAME}", "regex": "^(Windows:.*|Linux:.+)$" },
+      "vendor": { "jetbrains.com/clion": { "toolchain": "WSL" } }
     },
     {
-      "name": "linux-release",
-      "displayName": "Linux Release",
-      "description": "Optimized parser using Clang and Ninja on Linux or CLion's WSL toolchain",
+      "name": "linux-wsl-debug",
+      "inherits": "linux-wsl-base",
+      "binaryDir": "${sourceDir}/intermediate/build/Linux/linux-debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "linux-wsl-release",
+      "inherits": "linux-wsl-base",
+      "binaryDir": "${sourceDir}/intermediate/build/Linux/linux-release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "linux-wsl-testing",
+      "inherits": "linux-wsl-base",
+      "binaryDir": "${sourceDir}/intermediate/build/Linux/linux-testing",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "UEMETA_ENABLE_TESTING": "ON" }
+    },
+    {
+      "name": "linux-native-debug",
       "inherits": "linux-base",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
-      }
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
     },
     {
-      "name": "linux-testing",
-      "displayName": "Linux Testing",
-      "description": "Linux parser and unit tests",
-      "inherits": "linux-release",
-      "cacheVariables": {
-        "UEMETA_ENABLE_TESTING": "ON"
-      }
+      "name": "linux-native-release",
+      "inherits": "linux-base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "linux-native-testing",
+      "inherits": "linux-base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "UEMETA_ENABLE_TESTING": "ON" }
     }
   ],
   "buildPresets": [
     {
-      "name": "debug",
-      "displayName": "Debug",
-      "configurePreset": "vs2026",
-      "configuration": "Debug",
-      "targets": [
-        "parser"
-      ]
+      "name": "windows-base",
+      "hidden": true,
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "targets": "parser"
     },
     {
-      "name": "release",
-      "displayName": "Release",
-      "configurePreset": "vs2026",
-      "configuration": "Release",
-      "targets": [
-        "parser"
-      ]
+      "name": "windows-debug",
+      "inherits": "windows-base",
+      "configurePreset": "windows-vs2026",
+      "configuration": "Debug"
     },
     {
-      "name": "ninja-debug",
-      "displayName": "Ninja Debug",
-      "configurePreset": "ninja-debug",
-      "targets": [
-        "parser"
-      ]
+      "name": "windows-release",
+      "inherits": "windows-base",
+      "configurePreset": "windows-vs2026",
+      "configuration": "Release"
     },
     {
-      "name": "ninja-release",
-      "displayName": "Ninja Release",
-      "configurePreset": "ninja-release",
-      "targets": [
-        "parser"
-      ]
+      "name": "windows-ninja-debug",
+      "inherits": "windows-base",
+      "configurePreset": "windows-ninja-debug"
     },
     {
-      "name": "testing",
-      "displayName": "Testing",
-      "inherits": "ninja-release",
-      "configurePreset": "testing",
-      "targets": [
-        "uemeta-parser-tests"
-      ]
+      "name": "windows-ninja-release",
+      "inherits": "windows-base",
+      "configurePreset": "windows-ninja-release"
     },
     {
-      "name": "linux-debug",
-      "displayName": "Linux Debug",
-      "configurePreset": "linux-debug",
-      "targets": [
-        "parser"
-      ]
+      "name": "windows-testing",
+      "inherits": "windows-base",
+      "configurePreset": "windows-testing",
+      "targets": "uemeta-parser-tests"
     },
     {
-      "name": "linux-release",
-      "displayName": "Linux Release",
-      "configurePreset": "linux-release",
-      "targets": [
-        "parser"
-      ]
+      "name": "linux-wsl-base",
+      "hidden": true,
+      "condition": { "type": "matches", "string": "${hostSystemName}:$penv{WSL_DISTRO_NAME}", "regex": "^(Windows:.*|Linux:.+)$" },
+      "targets": "parser"
     },
     {
-      "name": "linux-testing",
-      "displayName": "Linux Testing",
-      "configurePreset": "linux-testing",
-      "targets": [
-        "parser",
-        "uemeta-parser-tests"
-      ]
+      "name": "linux-wsl-debug",
+      "inherits": "linux-wsl-base",
+      "configurePreset": "linux-wsl-debug"
+    },
+    {
+      "name": "linux-wsl-release",
+      "inherits": "linux-wsl-base",
+      "configurePreset": "linux-wsl-release"
+    },
+    {
+      "name": "linux-wsl-testing",
+      "inherits": "linux-wsl-base",
+      "configurePreset": "linux-wsl-testing",
+      "targets": ["parser", "uemeta-parser-tests"]
+    },
+    {
+      "name": "linux-native-base",
+      "hidden": true,
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "targets": "parser"
+    },
+    {
+      "name": "linux-native-debug",
+      "inherits": "linux-native-base",
+      "configurePreset": "linux-native-debug"
+    },
+    {
+      "name": "linux-native-release",
+      "inherits": "linux-native-base",
+      "configurePreset": "linux-native-release"
+    },
+    {
+      "name": "linux-native-testing",
+      "inherits": "linux-native-base",
+      "configurePreset": "linux-native-testing",
+      "targets": ["parser", "uemeta-parser-tests"]
     }
   ],
   "testPresets": [
     {
-      "name": "testing",
-      "displayName": "Testing",
-      "configurePreset": "testing",
-      "output": {
-        "outputOnFailure": true
-      }
+      "name": "windows-testing",
+      "configurePreset": "windows-testing",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "output": { "outputOnFailure": true }
     },
     {
-      "name": "linux-testing",
-      "displayName": "Linux Testing",
-      "configurePreset": "linux-testing",
-      "output": {
-        "outputOnFailure": true
-      }
+      "name": "linux-wsl-testing",
+      "configurePreset": "linux-wsl-testing",
+      "condition": { "type": "matches", "string": "${hostSystemName}:$penv{WSL_DISTRO_NAME}", "regex": "^(Windows:.*|Linux:.+)$" },
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-native-testing",
+      "configurePreset": "linux-native-testing",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "output": { "outputOnFailure": true }
     }
   ]
 }
