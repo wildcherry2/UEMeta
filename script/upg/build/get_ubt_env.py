@@ -7,6 +7,16 @@ from upg.build.get_legacy_linux_openssl import get_legacy_linux_openssl
 
 def get_ubt_env(major: int = 5, minor: int | None = None, *, unreal_root: Path | None = None) -> dict[str, str]:
     env = {"MSBUILDDISABLENODEREUSE": "1", "UseSharedCompilation": "false"}
+    if sys.platform == "linux" and major == 4 and minor is not None and minor <= 27 and unreal_root is not None:
+        mono_root = unreal_root.resolve() / "Engine/Binaries/ThirdParty/Mono/Linux"
+        if (mono_root / "bin/mono").is_file():
+            # The build runs after GenerateProjectFiles.sh's Mono environment has exited.
+            env["MONO_CFG_DIR"] = str(mono_root / "etc")
+            for variable, directory in (("PATH", "bin"), ("MONO_PATH", "lib/mono/4.5"),
+                                        ("LD_LIBRARY_PATH", "x86_64-unknown-linux-gnu/lib")):
+                inherited = os.environ.get(variable)
+                prefix = str(mono_root / directory)
+                env[variable] = f"{prefix}:{inherited}" if inherited else prefix
     if sys.platform == "linux" and (major, minor) == (5, 0):
         # UE 5.0's bundled .NET SDK cannot load newer system ICU releases.
         env["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"] = "1"

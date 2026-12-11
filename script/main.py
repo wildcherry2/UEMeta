@@ -9,7 +9,7 @@ from utility import CONFIG, generate_proto, invoke_parser_cc, invoke_parser_cach
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     generate_proto()
-    version = "5.0"
+    version = "4.21"
     # For UE 4.0–4.9, use the VS 2013 script at Microsoft Visual Studio 12.0\VC\vcvarsall.bat.
     # For UE 4.10–4.19, use the VS 2015 script at Microsoft Visual Studio 14.0\VC\vcvarsall.bat.
     # Use the VS 2022 script with v141 (14.16) installed for UE 4.20–4.22. Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat")
@@ -40,3 +40,5 @@ if __name__ == "__main__":
 
     #todo msvc compat flags
     #todo extract all setup files and archive somewhere
+    #todo clear old git branches after switching
+    #todo make exes runnable?
