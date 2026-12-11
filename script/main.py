@@ -25,6 +25,15 @@ if __name__ == "__main__":
     #                  format="json",
     #                  output=Path(r"D:\intermediate\ParserOutput") / version)
 
-    compile_commands = generate_compile_commands(version, Path(r"~/intermediate"),
+    compile_commands = generate_compile_commands(version, Path.home() / "intermediate",
         "Linux","Shipping", os.getenv("PAT", ""),
-        ["CoreMinimal.h", "UObject/Object.h"],["Core", "CoreUObject", "Engine"], "")
+        ["CoreMinimal.h", "UObject/Object.h"],["Core", "CoreUObject", "Engine"], ":")
+
+    parser = Path(__file__).resolve().parents[1] / "parser/out/linux64/parser"
+    invoke_parser_cc(parser, version, compile_commands,
+                    prefer_clang=True,
+                    additional_clang_args=get_parser_clang_args(version),
+                    enable_unreal_extensions=True,
+                    log_level="info",
+                    format="json",
+                    output=Path(r"/mnt/d/intermediate/ParserOutput/linux64/") / version)

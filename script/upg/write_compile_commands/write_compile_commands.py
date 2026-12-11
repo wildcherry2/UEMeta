@@ -1,4 +1,5 @@
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -9,6 +10,10 @@ from utility import execute
 
 def write_compile_commands(major: int, minor: int, unreal_repo: Path, uproject: Path, platform: str, config: str) -> Path:
     cc_path = unreal_repo / "compile_commands.json"
+    if cc_path.exists():
+        if (unreal_repo / ".setup").exists() and (uproject.parent / ".proj").exists() and (uproject.parent / ".build").exists():
+            logging.info(f"compile_commands.json already exists at {cc_path}")
+            return cc_path
     if major == 5:
         generate_project_files = unreal_repo / f"GenerateProjectFiles.{"bat" if sys.platform == "win32" else "sh"}"
         execute([generate_project_files, "-Mode=GenerateClangDatabase", "MetadataHarness", platform, config, f"-project={uproject}"],
