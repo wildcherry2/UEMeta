@@ -2,9 +2,18 @@ import os
 import sys
 from pathlib import Path
 
+from upg.build.get_legacy_linux_openssl import get_legacy_linux_openssl
 
-def get_ubt_env(major: int = 5, minor: int | None = None) -> dict[str, str]:
+
+def get_ubt_env(major: int = 5, minor: int | None = None, *, unreal_root: Path | None = None) -> dict[str, str]:
     env = {"MSBUILDDISABLENODEREUSE": "1", "UseSharedCompilation": "false"}
+    if sys.platform == "linux" and (major, minor) == (5, 0):
+        # UE 5.0's bundled .NET SDK cannot load newer system ICU releases.
+        env["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"] = "1"
+        if unreal_root is not None:
+            openssl = get_legacy_linux_openssl(unreal_root)
+            inherited = os.environ.get("LD_LIBRARY_PATH")
+            env["LD_LIBRARY_PATH"] = f"{openssl}:{inherited}" if inherited else str(openssl)
     if sys.platform == "win32" and (major == 4 or (major, minor) == (5, 0)):
         # Separate UnrealHeaderTool builds also inherit this definition.
         defines = ["/DNTDDI_WIN10_GE=0x0A000010"]

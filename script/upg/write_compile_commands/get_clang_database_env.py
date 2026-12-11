@@ -6,8 +6,8 @@ from upg.build.get_ubt_env import get_ubt_env
 from utility import execute, ExecuteOutputOptions
 
 
-def get_clang_database_env(major: int, minor: int) -> dict[str, str]:
-    env = get_ubt_env()
+def get_clang_database_env(major: int, minor: int, unreal_root: Path) -> dict[str, str]:
+    env = get_ubt_env(major, minor, unreal_root=unreal_root) if sys.platform == "linux" else get_ubt_env()
     if (major, minor) != (5, 0) or sys.platform != "win32" or os.environ.get("LLVM_PATH"):
         return env
 

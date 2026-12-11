@@ -30,7 +30,7 @@ def setup(major: int, minor: int, patch: int, repo_root: Path, pat: str,
     if version >= (4, 11):
         if version < (5, 2):
             patch_gitdeps(major, minor, patch, repo_root)
-        run_setup_script(repo_root, env)
+        run_setup_script(repo_root, env, force=not (sys.platform == "linux" and version <= (5, 0)))
     elif major == 4 and 6 <= minor < 11:
         path = download_deps_from_cdn(major, minor, repo_root.parent / "zips")
         untar(path, repo_root)
@@ -43,11 +43,13 @@ def setup(major: int, minor: int, patch: int, repo_root: Path, pat: str,
     with open(repo_root / ".setup", "w") as setup_file:
         pass
 
-def run_setup_script(root: Path, env: dict[str, str] | None = None):
+def run_setup_script(root: Path, env: dict[str, str] | None = None, *, force: bool = True):
+    # Older Linux Setup.sh adds --prompt itself. GitDependencies rejects it with --force.
+    args = ["--force"] if force else []
     if sys.platform == "win32":
-        execute([root / "Setup.bat", "--force"], cwd=root, addl_env=env)
+        execute([root / "Setup.bat", *args], cwd=root, addl_env=env)
     elif sys.platform == "linux":
-        execute([root / "Setup.sh", "--force"], cwd=root, addl_env=env)
+        execute([root / "Setup.sh", *args], cwd=root, addl_env=env)
 
 def patch_gitdeps(major: int, minor: int, patch: int, root: Path):
     if major == 4:

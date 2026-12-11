@@ -17,7 +17,7 @@ def write_compile_commands(major: int, minor: int, unreal_repo: Path, uproject: 
     if major == 5:
         generate_project_files = unreal_repo / f"GenerateProjectFiles.{"bat" if sys.platform == "win32" else "sh"}"
         execute([generate_project_files, "-Mode=GenerateClangDatabase", "MetadataHarness", platform, config, f"-project={uproject}"],
-                addl_env=get_clang_database_env(major, minor))
+                addl_env=get_clang_database_env(major, minor, unreal_repo))
         return filter_compile_commands(cc_path)
     if major == 4 and sys.platform == "win32":
         entry = get_ue4_compile_command(minor, unreal_repo, uproject, platform, config)
