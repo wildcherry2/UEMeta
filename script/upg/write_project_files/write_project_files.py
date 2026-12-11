@@ -76,7 +76,7 @@ def write_project_files(major: int, minor: int, patch: int, unreal_root: Path, h
     if major == 4 and sys.platform == "win32":
         execute(get_vcvars_command(inject_vars_script, [*args, "-engine"]), cwd=unreal_root,
                 shell=True, addl_env=get_ubt_env(major, minor))
-    elif major == 5 and sys.platform == "linux":
+    elif sys.platform == "linux" and (major == 5 or (major == 4 and minor <= 19)):
         execute([*args, "engine"], addl_env=get_ubt_env(major, minor, unreal_root=unreal_root))
     else:
         execute([*args, "engine"], addl_env=get_ubt_env() if major == 5 else None)

@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 from upg.build.get_legacy_linux_openssl import get_legacy_linux_openssl
+from upg.build.get_legacy_linux_toolchain import legacy_linux_driver_dir, legacy_linux_toolchain_bin
 
 
 def get_ubt_env(major: int = 5, minor: int | None = None, *, unreal_root: Path | None = None) -> dict[str, str]:
@@ -17,6 +18,17 @@ def get_ubt_env(major: int = 5, minor: int | None = None, *, unreal_root: Path |
                 inherited = os.environ.get(variable)
                 prefix = str(mono_root / directory)
                 env[variable] = f"{prefix}:{inherited}" if inherited else prefix
+        toolchain = legacy_linux_toolchain_bin(minor, unreal_root)
+        if toolchain is not None:
+            for name in ("clang++", "ld.lld", "llvm-ar"):
+                if not os.access(toolchain / name, os.X_OK):
+                    raise FileNotFoundError(f"Missing an executable {name} in {toolchain}. Run Unreal setup to restore the Clang 5.0 SDK.")
+            inherited = env.get("PATH", os.environ.get("PATH", os.defpath))
+            env["PATH"] = f"{legacy_linux_driver_dir(toolchain)}:{toolchain}:{inherited}"
+            env["UEMETA_LEGACY_LINUX_SYSROOT"] = str(toolchain.parent)
+            libraries = os.environ.get("LIBRARY_PATH")
+            sdk_libraries = toolchain.parent / "usr/lib64"
+            env["LIBRARY_PATH"] = f"{sdk_libraries}:{libraries}" if libraries else str(sdk_libraries)
     if sys.platform == "linux" and (major, minor) == (5, 0):
         # UE 5.0's bundled .NET SDK cannot load newer system ICU releases.
         env["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"] = "1"

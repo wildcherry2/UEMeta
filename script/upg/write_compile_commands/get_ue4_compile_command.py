@@ -4,14 +4,21 @@ from pathlib import Path, PureWindowsPath
 from subprocess import list2cmdline
 from xml.etree import ElementTree
 
-def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str, *,
+from upg.build.get_legacy_linux_toolchain import legacy_linux_sysroot_args, legacy_linux_toolchain_bin
+
+
+def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str, *, minor: int,
                                   force_text_headers: bool) -> dict[str, str | list[str]]:
     source = (uproject.parent / "Source/MetadataHarness/MetadataAnalysis.cpp").resolve()
     directory = (unreal_repo / "Engine/Source").resolve()
     build_root = uproject.parent / "Intermediate/Build/Linux"
     target_path = ("metadataharness", config.casefold(), "metadataharness")
-    candidates = [path for path in build_root.rglob(f"{source.name}.o.rsp")
-                  if tuple(part.casefold() for part in path.parent.relative_to(build_root).parts[-3:]) == target_path]
+    # Legacy Linux UBT appends a hexadecimal hash of the compiler arguments to the object name.
+    suffix = r"(?:[0-9A-Fa-f]{1,8})?" if minor <= 19 else ""
+    response_name = re.compile(rf"{re.escape(source.name)}\.o{suffix}\.rsp")
+    candidates = [path for path in build_root.rglob(f"{source.name}.o*.rsp")
+                  if response_name.fullmatch(path.name)
+                  and tuple(part.casefold() for part in path.parent.relative_to(build_root).parts[-3:]) == target_path]
     if not candidates:
         raise FileNotFoundError(f"No Linux {config} response file for {source.name} under {build_root}")
 
@@ -28,10 +35,13 @@ def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str
 
     # UE4's Linux toolchain uses the bundled SDK directory as its sysroot.
     sysroot = next((arg.partition("=")[2] for arg in arguments if arg.startswith("--sysroot=")), None)
-    if sysroot is None:
+    toolchain = (directory / sysroot / "bin") if sysroot is not None else legacy_linux_toolchain_bin(minor, unreal_repo)
+    if toolchain is None:
         raise FileNotFoundError(f"No clang++ for {response}")
+    if sysroot is None:
+        arguments[:0] = legacy_linux_sysroot_args(toolchain)
 
-    compiler = (directory / sysroot / "bin/clang++").resolve()
+    compiler = (toolchain / "clang++").resolve()
     if not compiler.is_file():
         raise FileNotFoundError(f"No Clang compiler at {compiler} for {response}")
 

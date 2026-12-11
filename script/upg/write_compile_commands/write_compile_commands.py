@@ -27,7 +27,7 @@ def write_compile_commands(major: int, minor: int, unreal_repo: Path, uproject: 
         cc_path.write_text(json.dumps([entry], indent=2) + "\n", encoding="utf-8")
         return cc_path
     if ue4_linux:
-        entry = get_ue4_linux_compile_command(unreal_repo, uproject, config, force_text_headers=force_text_headers)
+        entry = get_ue4_linux_compile_command(unreal_repo, uproject, config, minor=minor, force_text_headers=force_text_headers)
         cc_path.write_text(json.dumps([entry], indent=2) + "\n", encoding="utf-8")
         return cc_path
 

@@ -1,13 +1,16 @@
 import json
 import logging
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from upg.build.get_ubt_env import get_ubt_env
+from upg.build.get_legacy_linux_toolchain import install_legacy_linux_toolchain, legacy_linux_toolchain_bin
 from upg.setup.constants import LOCAL_GIT_DEPS, CDN_DEPS, REMOTE_GIT_DEPS
 from utility import execute, ExecuteOutputOptions
 from urllib.request import Request, urlopen
@@ -30,6 +33,14 @@ def setup(major: int, minor: int, patch: int, repo_root: Path, pat: str,
     if version >= (4, 11):
         if version < (5, 2):
             patch_gitdeps(major, minor, patch, repo_root)
+        if sys.platform == "linux" and version <= (4, 20):
+            patch_ue420_linux_mono_packages(repo_root)
+            if minor <= 19:
+                patch_legacy_linux_desktop_tools(repo_root)
+            if toolchain := legacy_linux_toolchain_bin(minor, repo_root):
+                install_legacy_linux_toolchain(toolchain)
+                patch_legacy_linux_toolchain_packages(repo_root)
+                env = get_ubt_env(major, minor, unreal_root=repo_root) | (env or {})
         run_setup_script(repo_root, env, force=not (sys.platform == "linux" and version <= (5, 0)))
     elif major == 4 and 6 <= minor < 11:
         path = download_deps_from_cdn(major, minor, repo_root.parent / "zips")
@@ -42,6 +53,52 @@ def setup(major: int, minor: int, patch: int, repo_root: Path, pat: str,
 
     with open(repo_root / ".setup", "w") as setup_file:
         pass
+
+
+def patch_ue420_linux_mono_packages(root: Path) -> None:
+    if not shutil.which("apt-cache"):
+        return
+    package = subprocess.run(["apt-cache", "show", "mono-devel"], capture_output=True, text=True)
+    if package.returncode or not re.search(r"^Depends:.*\bmono-libraries\b", package.stdout, re.MULTILINE):
+        return
+
+    script = root / "Engine/Build/BatchFiles/Linux/Setup.sh"
+    contents = script.read_text(encoding="utf-8")
+    # Consolidated Mono packages supply these tools and assemblies via mono-devel.
+    patched = re.sub(r'DEPS="[^"]*"',
+                     lambda match: re.sub(r"\b(?:mono-xbuild|mono-dmcs|libmono-[\w.-]+)(?=\s)", "", match[0]),
+                     contents)
+    if patched != contents:
+        script.write_text(patched, encoding="utf-8")
+
+
+def patch_legacy_linux_toolchain_packages(root: Path) -> None:
+    script = root / "Engine/Build/BatchFiles/Linux/Setup.sh"
+    contents = script.read_text(encoding="utf-8")
+    marker = "# Use the locally provisioned Epic Clang and LLD."
+    if marker not in contents:
+        loop = "    for DEP in $DEPS; do\n"
+        if loop not in contents:
+            raise ValueError(f"Could not locate the APT dependency loop in {script}")
+        script.write_text(contents.replace(loop, loop + f"      {marker}\n"
+                                           '      case "$DEP" in clang-[0-9]*|lld-[0-9]*|llvm) continue ;; esac\n', 1),
+                          encoding="utf-8")
+
+
+def patch_legacy_linux_desktop_tools(root: Path) -> None:
+    script = root / "Engine/Build/BatchFiles/Linux/Setup.sh"
+    if not script.is_file():
+        return
+    contents = script.read_text(encoding="utf-8")
+    # Desktop caches are optional on headless builders, where these tools may be absent.
+    patched = re.sub(
+        r"^([ \t]*)(update-(?:desktop|mime)-database)([ \t]+[^\n]+)$",
+        lambda match: f"{match[1]}if command -v {match[2]} >/dev/null 2>&1; then {match[2]}{match[3]}; fi",
+        contents,
+        flags=re.MULTILINE,
+    )
+    if patched != contents:
+        script.write_text(patched, encoding="utf-8")
 
 def run_setup_script(root: Path, env: dict[str, str] | None = None, *, force: bool = True):
     # Older Linux Setup.sh adds --prompt itself. GitDependencies rejects it with --force.
