@@ -167,6 +167,24 @@ namespace {
         expectProto(*serialize(functions[0]), expected);
     }
 
+    TEST_F(MethodDeclWrapperTest, PrintsConstructorsAndDestructorsOfArrayPartialSpecializations) {
+        const auto functions = parse(R"cpp(
+            template<class T> struct Box;
+            template<class T, int N> struct Box<T[N]> { Box(); ~Box(); };
+        )cpp");
+        ASSERT_EQ(functions.size(), 2u);
+        auto& context = functions.front()->getASTContext();
+        auto policy = context.getPrintingPolicy();
+        policy.FullyQualifiedName = true;
+        context.setPrintingPolicy(policy);
+
+        const auto* constructor = serialize(functions[0]);
+        const auto* destructor = serialize(functions[1]);
+        EXPECT_TRUE(constructor->name().starts_with("Box"));
+        EXPECT_TRUE(destructor->name().starts_with("~Box"));
+        EXPECT_NE(constructor->func_id().SerializeAsString(), destructor->func_id().SerializeAsString());
+    }
+
     TEST_F(MethodDeclWrapperTest, CvAndReferenceQualifiersDistinguishOtherwiseIdenticalOverloads) {
         const auto functions = parse("struct Owner { int value() &; int value() const &; int value() volatile &; int value() &&; };");
         ASSERT_EQ(functions.size(), 4u);

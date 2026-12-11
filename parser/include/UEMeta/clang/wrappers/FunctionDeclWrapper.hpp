@@ -139,7 +139,8 @@ namespace UEMeta {
                     clang::TypeName::getFullyQualifiedName(type, Super::getASTContext(), Super::getTypePrintingPolicy(conversion->getConversionType()), true));
             }
             else {
-                Super::decl->printName(os, Super::getASTContext().getPrintingPolicy());
+                // A constructor or destructor name can include its dependent class specialization.
+                Super::decl->printName(os, Super::getPrintingPolicyForDependence(Super::decl->isDependentContext()));
             }
 
             return out;
