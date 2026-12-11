@@ -10,6 +10,9 @@ from utility import execute
 
 def write_compile_commands(major: int, minor: int, unreal_repo: Path, uproject: Path, platform: str, config: str) -> Path:
     cc_path = unreal_repo / "compile_commands.json"
+    ue4_linux = major == 4 and sys.platform == "linux"
+    force_text_headers = ue4_linux and minor <= 21
+
     if cc_path.exists():
         if (unreal_repo / ".setup").exists() and (uproject.parent / ".proj").exists() and (uproject.parent / ".build").exists():
             logging.info(f"compile_commands.json already exists at {cc_path}")
@@ -23,8 +26,8 @@ def write_compile_commands(major: int, minor: int, unreal_repo: Path, uproject: 
         entry = get_ue4_compile_command(minor, unreal_repo, uproject, platform, config)
         cc_path.write_text(json.dumps([entry], indent=2) + "\n", encoding="utf-8")
         return cc_path
-    if major == 4 and sys.platform == "linux" and platform.casefold() == "linux":
-        entry = get_ue4_linux_compile_command(unreal_repo, uproject, config)
+    if ue4_linux:
+        entry = get_ue4_linux_compile_command(unreal_repo, uproject, config, force_text_headers=force_text_headers)
         cc_path.write_text(json.dumps([entry], indent=2) + "\n", encoding="utf-8")
         return cc_path
 

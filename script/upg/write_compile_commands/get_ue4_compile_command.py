@@ -4,7 +4,8 @@ from pathlib import Path, PureWindowsPath
 from subprocess import list2cmdline
 from xml.etree import ElementTree
 
-def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str) -> dict[str, str | list[str]]:
+def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str, *,
+                                  force_text_headers: bool) -> dict[str, str | list[str]]:
     source = (uproject.parent / "Source/MetadataHarness/MetadataAnalysis.cpp").resolve()
     directory = (unreal_repo / "Engine/Source").resolve()
     build_root = uproject.parent / "Intermediate/Build/Linux"
@@ -18,6 +19,12 @@ def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str
     arguments = shlex.split(response.read_text(encoding="utf-8-sig"))
     if str(source) not in arguments:
         raise ValueError(f"No compile command for {source} in {response}")
+
+    if force_text_headers:
+        # Forward forced includes to the frontend to bypass adjacent .gch files.
+        for index in reversed(range(len(arguments))):
+            if arguments[index] == "-include" and (index == 0 or arguments[index - 1] != "-Xclang"):
+                arguments[index:index + 1] = ["-Xclang", "-include", "-Xclang"]
 
     # UE4's Linux toolchain uses the bundled SDK directory as its sysroot.
     sysroot = next((arg.partition("=")[2] for arg in arguments if arg.startswith("--sysroot=")), None)
