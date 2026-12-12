@@ -5,7 +5,7 @@ from shlex import join as shell_join, quote as shell_quote
 import sys
 
 from upg.build.get_bundled_dotnet import get_bundled_dotnet
-from upg.build.get_legacy_linux_toolchain import patch_legacy_linux_host_includes
+from upg.build.get_legacy_linux_toolchain import patch_legacy_linux_clang_compatibility, patch_legacy_linux_host_includes
 from upg.build.get_ubt_args import get_ubt_args
 from upg.build.get_ubt_env import get_ubt_env
 from upg.build.get_ubt_path import get_ubt_path
@@ -32,6 +32,14 @@ def build(major: int, minor: int, patch: int, unreal_dir: Path, uproject_file: P
     env = get_ubt_env(major, minor, unreal_root=unreal_dir)
     if container is not None and major == 4 and minor <= 19:
         args.append("-NoUBTMakefiles")
+    if sys.platform == "linux" and (major, minor) <= (4, 4):
+        source = patch_legacy_linux_clang_compatibility(unreal_dir)
+        if source.is_file() and (not ubt.is_file() or source.stat().st_mtime_ns > ubt.stat().st_mtime_ns):
+            project = source.parent.parent / "UnrealBuildTool_Mono.csproj"
+            if not project.is_file():
+                project = project.with_name("UnrealBuildTool.csproj")
+            execute(["xbuild", project, "/property:Configuration=Development", "/property:TargetFrameworkVersion=v4.0",
+                     "/verbosity:quiet", "/nologo"], cwd=unreal_dir / "Engine", addl_env=env)
     if "UEMETA_LEGACY_LINUX_SYSROOT" in env:
         source = patch_legacy_linux_host_includes(unreal_dir)
         if source.is_file() and (not ubt.is_file() or source.stat().st_mtime_ns > ubt.stat().st_mtime_ns):

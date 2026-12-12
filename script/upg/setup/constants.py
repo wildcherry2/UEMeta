@@ -63,20 +63,26 @@ REMOTE_GIT_DEPS = {
 
         4 : {
             0 : ('https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/106745722',
-                'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/210213'),
+                'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/210213',
+                'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/210208'),
             1 : ('https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/106746517',
-                'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/220911'),
+                'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/220911',
+                'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/220902'),
             2 : ('https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/106746981',
-              'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/233499'),
+              'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/233499',
+            'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/233440'),
             3 : ('https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/106747303',
-              'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/239822')
+              'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/239822',
+            'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/239813')
         },
 
         5 : {
             0 : ('https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/106747982',
-            'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/266332'),
+            'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/266332',
+            'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/266327'),
             1: ('https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/106748416',
-              'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/278528')
+              'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/278528',
+                'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/278480')
         }
     }
 }

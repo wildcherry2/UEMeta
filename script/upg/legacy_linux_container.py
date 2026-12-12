@@ -11,8 +11,10 @@ from utility.execute import ContainerExecution, container_execution, execute
 
 
 def linux_container_profile(version: tuple[int, int]) -> str:
+    if version <= (4, 5):
+        return "ue4-through-5.yaml"
     if version <= (4, 18):
-        return "ue4-through-18.yaml"
+        return "ue4-6-through18.yaml"
     if version <= (4, 20):
         return "ue4-19-to-20.yaml"
     if version < (5, 0):

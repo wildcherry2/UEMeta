@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import re
 import shutil
 import tarfile
 from pathlib import Path
@@ -28,6 +29,30 @@ def patch_legacy_linux_host_includes(unreal_root: Path) -> Path:
     condition = 'if (String.IsNullOrEmpty(Environment.GetEnvironmentVariable("UEMETA_LEGACY_LINUX_SYSROOT")))'
     if host_include in contents and condition not in contents:
         source.write_text(contents.replace(host_include, f"{condition}\n\t\t\t\t\t{host_include}"), encoding="utf-8")
+    return source
+
+
+def patch_legacy_linux_clang_compatibility(unreal_root: Path) -> Path:
+    source = unreal_root / "Engine/Source/Programs/UnrealBuildTool/Linux/LinuxToolChain.cs"
+    if not source.is_file():
+        return source
+    contents = source.read_text(encoding="utf-8")
+    flags = ["-Wno-undefined-bool-conversion", "-Wno-ignored-qualifiers"]
+    missing_flags = [flag for flag in flags if flag not in contents]
+    if missing_flags:
+        patched = re.sub(r'(?m)^([ \t]*)Result \+= " -Wno-unused-private-field";[^\n]*',
+                         lambda match: match[0] + "".join(f'\n{match[1]}Result += " {flag}";' for flag in missing_flags),
+                         contents, count=1)
+        if patched != contents:
+            source.write_text(patched, encoding="utf-8")
+
+    foliage = unreal_root / "Engine/Source/Runtime/Engine/Public/InstancedFoliage.h"
+    if foliage.is_file():
+        contents = foliage.read_text(encoding="utf-8")
+        constructor = "FFoliageMeshInfo(const FFoliageMeshInfo& Other)"
+        patched = contents.replace(f"const {constructor}", constructor)
+        if patched != contents:
+            foliage.write_text(patched, encoding="utf-8")
     return source
 
 

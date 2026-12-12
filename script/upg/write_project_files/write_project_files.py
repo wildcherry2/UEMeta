@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
+from upg.build.get_legacy_linux_toolchain import patch_legacy_linux_clang_compatibility
 from upg.build.get_ubt_env import get_ubt_env
 from upg.build.get_vcvars_command import get_vcvars_command
 from upg.write_project_files.get_build_cs import get_build_cs
@@ -77,6 +78,10 @@ def write_project_files(major: int, minor: int, patch: int, unreal_root: Path, h
         execute(get_vcvars_command(inject_vars_script, [*args, "-engine"]), cwd=unreal_root,
                 shell=True, addl_env=get_ubt_env(major, minor))
     elif sys.platform == "linux" and (major == 5 or (major == 4 and minor <= 19)):
+        if (major, minor) <= (4, 5):
+            patch_legacy_linux_project_generator(unreal_root)
+        if (major, minor) <= (4, 4):
+            patch_legacy_linux_clang_compatibility(unreal_root)
         execute([*args, "engine"], addl_env=get_ubt_env(major, minor, unreal_root=unreal_root))
     else:
         execute([*args, "engine"], addl_env=get_ubt_env() if major == 5 else None)
@@ -85,6 +90,22 @@ def write_project_files(major: int, minor: int, patch: int, unreal_root: Path, h
         project_made_file.write(proj_str)
 
     return uproject
+
+
+def patch_legacy_linux_project_generator(unreal_root: Path) -> None:
+    script = unreal_root / "Engine/Build/BatchFiles/Linux/GenerateProjectFiles.sh"
+    if not script.is_file():
+        return
+    contents = script.read_text(encoding="utf-8")
+    # Xenial moved the .NET Framework 4.0 reference assemblies to a separate package.
+    patched = contents.replace("libmono-corlib4.0-cil", "mono-reference-assemblies-4.0", 1)
+    # Setup already extracted the release archives using the host's authenticated downloader.
+    patched = patched.replace('\nif [ "$IS_GITHUB_BUILD" = true ]; then\n',
+                              '\nif [ -f ../.setup ]; then\n'
+                              '  echo "Using extracted release dependencies"\n'
+                              'elif [ "$IS_GITHUB_BUILD" = true ]; then\n', 1)
+    if patched != contents:
+        script.write_text(patched, encoding="utf-8")
 
 
 def write_windows_build_config(unreal_root: Path, major: int, minor: int) -> None:
