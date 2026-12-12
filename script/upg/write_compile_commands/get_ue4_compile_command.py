@@ -21,9 +21,13 @@ def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str
     candidates = [path for path in build_root.rglob(f"{source.name}.o*.rsp")
                   if response_name.fullmatch(path.name)
                   and tuple(part.casefold() for part in path.parent.relative_to(build_root).parts[-3:]) == target_path]
+    if len(candidates) > 1:
+        matches = "\n".join(str(path) for path in sorted(candidates))
+        raise ValueError(f"Found {len(candidates)} matching Linux {config} response files for {source.name}.\n{matches}. Clean the build after changing any flags!")
+
     compiler = None
     if candidates:
-        artifact = max(candidates, key=lambda path: path.stat().st_mtime_ns)
+        artifact, = candidates
         arguments = shlex.split(artifact.read_text(encoding="utf-8-sig"))
     elif minor <= 18:
         artifact, compiler, arguments = read_linux_action_history(build_root, source.name, config)
