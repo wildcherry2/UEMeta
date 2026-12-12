@@ -3,11 +3,22 @@ import os
 import subprocess
 import sys
 from contextlib import nullcontext
+from contextvars import ContextVar
+from dataclasses import dataclass
 from enum import Flag, auto
 from functools import partial
 from tempfile import TemporaryFile
 from typing import Optional, cast, Sequence
 from utility.log_util import log_exc
+
+
+@dataclass(frozen=True)
+class ContainerExecution:
+    container_id: str
+    user: str
+
+
+container_execution: ContextVar[ContainerExecution | None] = ContextVar("container_execution", default=None)
 
 class ExecuteOutputOptions(Flag):
     # No output from subprocess.
@@ -58,7 +69,8 @@ def execute(argv: str | bytes | os.PathLike[str] | os.PathLike[bytes] | Sequence
             addl_env: Optional[dict[str, str]] = None,
             shell: bool = False,
             capture_to_file: bool = False,
-            close_stdin: bool = False) -> tuple[int, str]:
+            close_stdin: bool = False,
+            on_host: bool = False) -> tuple[int, str]:
     """Run a command and capture combined output.
 
     File-backed capture reports output after the direct child exits and avoids
@@ -71,6 +83,20 @@ def execute(argv: str | bytes | os.PathLike[str] | os.PathLike[bytes] | Sequence
     use_logger = output & ExecuteOutputOptions.LOGGER
     use_stdout = (not use_logger) and output & ExecuteOutputOptions.STDOUT
     use_file = (not use_logger) and output & ExecuteOutputOptions.FILE
+
+    container = None if on_host else container_execution.get()
+    if container is not None:
+        command = ["docker", "exec", "--user", container.user, "--workdir", os.path.abspath(cwd or os.getcwd())]
+        if not close_stdin:
+            command.append("--interactive")
+        for key, value in (addl_env or {}).items():
+            command.extend(["--env", f"{key}={value}"])
+        if isinstance(argv, (str, bytes, os.PathLike)):
+            arguments = [os.fsdecode(argv)]
+        else:
+            arguments = [os.fsdecode(argument) for argument in argv]
+        argv = [*command, container.container_id, *(["/bin/sh", "-c"] if shell else []), *arguments]
+        cwd, addl_env, shell = None, None, False
 
     if addl_env is not None and len(addl_env) > 0:
         addl_env = __merge_env(addl_env)

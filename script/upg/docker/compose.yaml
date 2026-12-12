@@ -1,0 +1,31 @@
+services:
+  unreal:
+    build:
+      context: .
+      # Keep the local image ID stable when the build layers are unchanged.
+      provenance: false
+      args:
+        HOST_UID: ${UEMETA_UID:?}
+        HOST_GID: ${UEMETA_GID:?}
+    platform: linux/amd64
+    init: true
+    command: [sleep, infinity]
+    working_dir: ${UEMETA_REPOSITORY:?}
+    environment:
+      HOME: /home/uemeta
+      DEBIAN_FRONTEND: noninteractive
+    labels:
+      org.uemeta.engine-version: ${UEMETA_ENGINE_VERSION:?}
+    volumes:
+      - type: bind
+        source: ${UEMETA_INTERMEDIATE:?}
+        target: ${UEMETA_INTERMEDIATE:?}
+        read_only: false
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${UEMETA_REPOSITORY:?}
+        target: ${UEMETA_REPOSITORY:?}
+        read_only: false
+        bind:
+          create_host_path: false

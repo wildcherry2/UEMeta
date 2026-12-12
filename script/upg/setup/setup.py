@@ -13,6 +13,7 @@ from upg.build.get_ubt_env import get_ubt_env
 from upg.build.get_legacy_linux_toolchain import install_legacy_linux_toolchain, legacy_linux_toolchain_bin
 from upg.setup.constants import LOCAL_GIT_DEPS, CDN_DEPS, REMOTE_GIT_DEPS
 from utility import execute, ExecuteOutputOptions
+from utility.execute import container_execution
 from urllib.request import Request, urlopen
 
 # versions 4.11 to 5.1 (patches included) have broken gitdeps that need replacement before running setup
@@ -33,7 +34,7 @@ def setup(major: int, minor: int, patch: int, repo_root: Path, pat: str,
     if version >= (4, 11):
         if version < (5, 2):
             patch_gitdeps(major, minor, patch, repo_root)
-        if sys.platform == "linux" and version <= (4, 20):
+        if sys.platform == "linux" and version <= (4, 20) and container_execution.get() is None:
             patch_ue420_linux_mono_packages(repo_root)
             if minor <= 19:
                 patch_legacy_linux_desktop_tools(repo_root)
@@ -147,7 +148,7 @@ def download_deps_from_cdn(major: int, minor: int, cache_dir: Path) -> Path:
     with TemporaryDirectory(dir=cache_dir) as download_dir:
         execute([get_mega_get(), CDN_DEPS[major][minor], download_dir],
                 fail_msg="MEGAcmd download failed", output=ExecuteOutputOptions.FILE | ExecuteOutputOptions.STDOUT,
-                capture_to_file=True, close_stdin=True)
+                capture_to_file=True, close_stdin=True, on_host=True)
         files = [path for path in Path(download_dir).rglob("*") if path.is_file()]
         if len(files) != 1:
             raise ValueError(f"MEGAcmd downloaded {len(files)} files for UE {major}.{minor}, expected one.")

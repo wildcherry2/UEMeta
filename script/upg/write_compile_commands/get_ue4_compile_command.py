@@ -5,6 +5,8 @@ from subprocess import list2cmdline
 from xml.etree import ElementTree
 
 from upg.build.get_legacy_linux_toolchain import legacy_linux_sysroot_args, legacy_linux_toolchain_bin
+from upg.legacy_linux_container import native_container_compile_arguments
+from utility.execute import container_execution
 
 
 def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str, *, minor: int,
@@ -19,13 +21,16 @@ def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str
     candidates = [path for path in build_root.rglob(f"{source.name}.o*.rsp")
                   if response_name.fullmatch(path.name)
                   and tuple(part.casefold() for part in path.parent.relative_to(build_root).parts[-3:]) == target_path]
-    if not candidates:
+    compiler = None
+    if candidates:
+        artifact = max(candidates, key=lambda path: path.stat().st_mtime_ns)
+        arguments = shlex.split(artifact.read_text(encoding="utf-8-sig"))
+    elif minor <= 18:
+        artifact, compiler, arguments = read_linux_action_history(build_root, source.name, config)
+    else:
         raise FileNotFoundError(f"No Linux {config} response file for {source.name} under {build_root}")
-
-    response = max(candidates, key=lambda path: path.stat().st_mtime_ns)
-    arguments = shlex.split(response.read_text(encoding="utf-8-sig"))
     if str(source) not in arguments:
-        raise ValueError(f"No compile command for {source} in {response}")
+        raise ValueError(f"No compile command for {source} in {artifact}")
 
     if force_text_headers:
         # Forward forced includes to the frontend to bypass adjacent .gch files.
@@ -35,17 +40,46 @@ def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str
 
     # UE4's Linux toolchain uses the bundled SDK directory as its sysroot.
     sysroot = next((arg.partition("=")[2] for arg in arguments if arg.startswith("--sysroot=")), None)
+    if sysroot is None and container_execution.get() is not None:
+        command = native_container_compile_arguments(unreal_repo.parent, directory, arguments, compiler=compiler)
+        return {"file": str(source), "arguments": command, "directory": str(directory)}
     toolchain = (directory / sysroot / "bin") if sysroot is not None else legacy_linux_toolchain_bin(minor, unreal_repo)
     if toolchain is None:
-        raise FileNotFoundError(f"No clang++ for {response}")
+        raise FileNotFoundError(f"No clang++ for {artifact}")
     if sysroot is None:
         arguments[:0] = legacy_linux_sysroot_args(toolchain)
 
     compiler = (toolchain / "clang++").resolve()
     if not compiler.is_file():
-        raise FileNotFoundError(f"No Clang compiler at {compiler} for {response}")
+        raise FileNotFoundError(f"No Clang compiler at {compiler} for {artifact}")
 
     return {"file": str(source), "arguments": [str(compiler), *arguments], "directory": str(directory)}
+
+
+def read_linux_action_history(build_root: Path, source_name: str, config: str) -> tuple[Path, str, list[str]]:
+    histories = sorted(build_root.glob("*/MetadataHarness/ActionHistory.bin"),
+                       key=lambda path: path.stat().st_mtime_ns, reverse=True)
+    for history in histories:
+        output = history.parent / config / "MetadataHarness" / f"{source_name}.o"
+        # UBT stores uppercase output paths as keys. The following BinaryObjectString
+        # record (0x06) contains the command after its object ID and 7-bit string length.
+        key = str(output).upper().encode("utf-8") + b"\x06"
+        data = history.read_bytes()
+        offset = data.find(key)
+        if offset == -1:
+            continue
+        offset += len(key) + 4
+        length = re.match(rb"[\x80-\xff]{0,4}[\x00-\x7f]", data[offset:offset + 5])
+        if length is None:
+            continue
+        size = sum((byte & 0x7f) << (7 * index) for index, byte in enumerate(length[0]))
+        start = offset + length.end()
+        if start + size > len(data):
+            continue
+        command = shlex.split(data[start:start + size].decode("utf-8"))
+        if str(output) in command[1:]:
+            return history, command[0], command[1:]
+    raise FileNotFoundError(f"No Linux {config} action history command for {source_name} under {build_root}")
 
 
 def get_ue4_compile_command(minor: int, unreal_repo: Path, uproject: Path, platform: str,

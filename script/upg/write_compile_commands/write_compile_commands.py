@@ -13,8 +13,10 @@ def write_compile_commands(major: int, minor: int, unreal_repo: Path, uproject: 
     ue4_linux = major == 4 and sys.platform == "linux"
     force_text_headers = ue4_linux and minor <= 21
 
-    if cc_path.exists():
-        if (unreal_repo / ".setup").exists() and (uproject.parent / ".proj").exists() and (uproject.parent / ".build").exists():
+    if cc_path.is_file():
+        database_modified = cc_path.stat().st_mtime_ns
+        markers = (unreal_repo / ".setup", uproject.parent / ".proj", uproject.parent / ".build")
+        if all(marker.is_file() and marker.stat().st_mtime_ns < database_modified for marker in markers):
             logging.info(f"compile_commands.json already exists at {cc_path}")
             return cc_path
     if major == 5:

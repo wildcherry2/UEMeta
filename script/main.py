@@ -9,7 +9,7 @@ from utility import CONFIG, generate_proto, invoke_parser_cc, invoke_parser_cach
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     generate_proto()
-    version = "4.18"
+    version = "5.1"
     # For UE 4.0–4.9, use the VS 2013 script at Microsoft Visual Studio 12.0\VC\vcvarsall.bat.
     # For UE 4.10–4.19, use the VS 2015 script at Microsoft Visual Studio 14.0\VC\vcvarsall.bat.
     # Use the VS 2022 script with v141 (14.16) installed for UE 4.20–4.22. Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat")
@@ -24,11 +24,10 @@ if __name__ == "__main__":
     #                  log_level="info",
     #                  format="json",
     #                  output=Path(r"D:\intermediate\ParserOutput") / version)
-    # <= 4.20 requires sudo apt-get install -y mono-xbuild
-    # <= 4.18 requires sudo apt-get install -y clang-3.9 (?)
     compile_commands = generate_compile_commands(version, Path.home() / "intermediate",
         "Linux","Shipping", os.getenv("PAT", ""),
-        ["CoreMinimal.h", "UObject/Object.h"],["Core", "CoreUObject", "Engine"], ":")
+        ["CoreMinimal.h", "UObject/Object.h"],["Core", "CoreUObject", "Engine"], ":",
+                cleanup_container=True)
 
     parser = Path(__file__).resolve().parents[1] / "parser/out/linux64/parser"
     invoke_parser_cc(parser, version, compile_commands,

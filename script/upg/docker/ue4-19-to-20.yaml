@@ -1,0 +1,8 @@
+services:
+  unreal:
+    build:
+      args:
+        BASE_IMAGE: ubuntu:18.04
+        UE_PACKAGES: mono-devel mono-xbuild
+        UE_CLANG: '5.0'
+        UE_LLD: '5.0'

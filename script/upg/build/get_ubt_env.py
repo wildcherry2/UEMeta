@@ -4,11 +4,14 @@ from pathlib import Path
 
 from upg.build.get_legacy_linux_openssl import get_legacy_linux_openssl
 from upg.build.get_legacy_linux_toolchain import legacy_linux_driver_dir, legacy_linux_toolchain_bin
+from utility.execute import container_execution
 
 
 def get_ubt_env(major: int = 5, minor: int | None = None, *, unreal_root: Path | None = None) -> dict[str, str]:
     env = {"MSBUILDDISABLENODEREUSE": "1", "UseSharedCompilation": "false"}
-    if sys.platform == "linux" and major == 4 and minor is not None and minor <= 27 and unreal_root is not None:
+    # Legacy containers supply their own tools and libraries through their profiles.
+    host_linux = sys.platform == "linux" and container_execution.get() is None
+    if host_linux and major == 4 and minor is not None and minor <= 27 and unreal_root is not None:
         mono_root = unreal_root.resolve() / "Engine/Binaries/ThirdParty/Mono/Linux"
         if (mono_root / "bin/mono").is_file():
             # The build runs after GenerateProjectFiles.sh's Mono environment has exited.
@@ -29,7 +32,7 @@ def get_ubt_env(major: int = 5, minor: int | None = None, *, unreal_root: Path |
             libraries = os.environ.get("LIBRARY_PATH")
             sdk_libraries = toolchain.parent / "usr/lib64"
             env["LIBRARY_PATH"] = f"{sdk_libraries}:{libraries}" if libraries else str(sdk_libraries)
-    if sys.platform == "linux" and (major, minor) == (5, 0):
+    if host_linux and (major, minor) == (5, 0):
         # UE 5.0's bundled .NET SDK cannot load newer system ICU releases.
         env["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"] = "1"
         if unreal_root is not None:
