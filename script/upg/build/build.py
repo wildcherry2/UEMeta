@@ -33,7 +33,7 @@ def build(major: int, minor: int, patch: int, unreal_dir: Path, uproject_file: P
     if container is not None and major == 4 and minor <= 19:
         args.append("-NoUBTMakefiles")
     if sys.platform == "linux" and (major, minor) <= (4, 4):
-        source = patch_legacy_linux_clang_compatibility(unreal_dir)
+        source = patch_legacy_linux_clang_compatibility(unreal_dir, minor=minor)
         if source.is_file() and (not ubt.is_file() or source.stat().st_mtime_ns > ubt.stat().st_mtime_ns):
             project = source.parent.parent / "UnrealBuildTool_Mono.csproj"
             if not project.is_file():

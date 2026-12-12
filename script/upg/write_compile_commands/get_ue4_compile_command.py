@@ -30,7 +30,9 @@ def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str
         artifact, = candidates
         arguments = shlex.split(artifact.read_text(encoding="utf-8-sig"))
     elif minor <= 18:
-        artifact, compiler, arguments = read_linux_action_history(build_root, source.name, config)
+        artifact, compiler, arguments = read_linux_action_history(
+            build_root, source.name, config, legacy_platform_layout=minor <= 3
+        )
     else:
         raise FileNotFoundError(f"No Linux {config} response file for {source.name} under {build_root}")
     if str(source) not in arguments:
@@ -60,10 +62,13 @@ def get_ue4_linux_compile_command(unreal_repo: Path, uproject: Path, config: str
     return {"file": str(source), "arguments": [str(compiler), *arguments], "directory": str(directory)}
 
 
-def read_linux_action_history(build_root: Path, source_name: str, config: str) -> tuple[Path, str, list[str]]:
-    histories = sorted(build_root.glob("*/MetadataHarness/ActionHistory.bin"),
-                       key=lambda path: path.stat().st_mtime_ns, reverse=True)
-    for history in histories:
+def read_linux_action_history(build_root: Path, source_name: str, config: str, *,
+                              legacy_platform_layout: bool = False) -> tuple[Path, str, list[str]]:
+    histories = list(build_root.glob("*/MetadataHarness/ActionHistory.bin"))
+    if legacy_platform_layout:
+        # UE 4.3 and earlier concatenate the platform and architecture in the directory name.
+        histories.extend(build_root.parent.glob(f"{build_root.name}*/MetadataHarness/ActionHistory.bin"))
+    for history in sorted(histories, key=lambda path: path.stat().st_mtime_ns, reverse=True):
         output = history.parent / config / "MetadataHarness" / f"{source_name}.o"
         # UBT stores uppercase output paths as keys. The following BinaryObjectString
         # record (0x06) contains the command after its object ID and 7-bit string length.

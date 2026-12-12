@@ -81,7 +81,7 @@ def write_project_files(major: int, minor: int, patch: int, unreal_root: Path, h
         if (major, minor) <= (4, 5):
             patch_legacy_linux_project_generator(unreal_root)
         if (major, minor) <= (4, 4):
-            patch_legacy_linux_clang_compatibility(unreal_root)
+            patch_legacy_linux_clang_compatibility(unreal_root, minor=minor)
         execute([*args, "engine"], addl_env=get_ubt_env(major, minor, unreal_root=unreal_root))
     else:
         execute([*args, "engine"], addl_env=get_ubt_env() if major == 5 else None)
