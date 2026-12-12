@@ -217,7 +217,8 @@ class Git:
             argv: list[str] = ["git"]
             if prevent_hooks:
                 argv += ["-c", f"core.hooksPath={self.__platform_null_path()}"]
-            argv += ["checkout", "--progress", "-B", branch, f"{self.remote}/{branch}"]
+            # Some linux checkouts can still have changed files, so --force checkout
+            argv += ["checkout", "--force", "--progress", "-B", branch, f"{self.remote}/{branch}"]
 
             return execute(argv, cwd=self.root,
                            output=ExecuteOutputOptions.FILE | ExecuteOutputOptions.STDOUT,
