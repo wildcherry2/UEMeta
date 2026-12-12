@@ -19,16 +19,6 @@ def __make_local_gitdep_map() -> dict[int, dict[int, dict[int, Path]]]:
 
 LOCAL_GIT_DEPS = __make_local_gitdep_map()
 
-CDN_DEPS = {
-    4 : {
-        6 : "https://mega.nz/file/3nphwapA#wQhpOz03GNXc0zZCIge673O8sNvOb-LDK_W1NnvrUe0",
-        7 : "https://mega.nz/file/Kq5kjZxR#ojrVU8sRXrV3KF_pNPLcFXIihg-qm5CMRJOCBTKrd7U",
-        8 : "https://mega.nz/file/Xj5mXCYK#UT1QIteq7HgxAHBnOJVLlmVT_kf4xHjEIt5F9plmAVE",
-        9 : "https://mega.nz/file/X35QmRbB#JFbClZhIZ5j8LmTUXdnvN97hbXCpCdrdXYkJdQyxNxQ",
-        10: "https://mega.nz/file/qmQQlbgL#ZYG5jDqVD4bt1TXZOfYnsBmoEN37U72M4HUCqgDP8LI"
-    }
-}
-
 REMOTE_GIT_DEPS = {
     4 : {
         0 : {
@@ -89,6 +79,101 @@ REMOTE_GIT_DEPS = {
             1: ('https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/106748416',
               'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/278528',
                 'https://api.github.com/repos/EpicGames/UnrealEngine/releases/assets/278480')
+        },
+        10: {
+            0: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871383897',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871386984',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871390377',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871393605'),
+            1: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871383897',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871386984',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871390377',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871393605'),
+            2: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871383897',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871386984',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871390377',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871393605'),
+            3: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871383897',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871386984',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871390377',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871393605'),
+            4: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871383897',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871386984',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871390377',
+                 'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871393605')
+        },
+        6: {
+            0: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871393832',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871396756',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871400005'),
+            1: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871393832',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871396756',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871400005')
+        },
+        7: {
+            0: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871401179',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871362285',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871365278',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871368915'),
+            1: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871401179',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871362285',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871365278',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871368915'),
+            2: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871401179',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871362285',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871365278',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871368915'),
+            3: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871401179',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871362285',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871365278',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871368915'),
+            4: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871401179',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871362285',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871365278',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871368915'),
+            5: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871401179',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871362285',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871365278',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871368915'),
+            6: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871401179',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871362285',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871365278',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871368915')
+        },
+        8: {
+            0: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871369939',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871373245',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871376526',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871379897'),
+            1: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871369939',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871373245',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871376526',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871379897'),
+            2: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871369939',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871373245',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871376526',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871379897'),
+            3: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871369939',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871373245',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871376526',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871379897')
+        },
+        9: {
+            0: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871358096',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871347416',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871351038',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871354140',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871357975'),
+            1: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871358096',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871347416',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871351038',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871354140',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871357975'),
+            2: ('https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871358096',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871347416',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871351038',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871354140',
+                'https://api.github.com/repos/wildcherry2/UEPseudo/releases/assets/871357975')
         }
     }
 }

@@ -1,24 +1,20 @@
 import json
 import logging
-import os
 import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import zipfile
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from upg.build.get_ubt_env import get_ubt_env
 from upg.build.get_legacy_linux_toolchain import install_legacy_linux_toolchain, legacy_linux_toolchain_bin
-from upg.setup.constants import LOCAL_GIT_DEPS, CDN_DEPS, REMOTE_GIT_DEPS
-from utility import execute, ExecuteOutputOptions
+from upg.setup.constants import LOCAL_GIT_DEPS, REMOTE_GIT_DEPS
+from utility import execute
 from utility.execute import container_execution
 from urllib.request import Request, urlopen
 
 # versions 4.11 to 5.1 (patches included) have broken gitdeps that need replacement before running setup
-# versions 4.6 to 4.10 (patches included) have broken gitdeps and use manually extracted dependencies
-# prior versions have their dependencies in the release assets
+# versions through 4.10 use GitHub release assets, with Windows-only archives for 4.6 to 4.10
 # versions 5.2+ have working setup scripts
 
 # Setup refers to the step of running the setup script after unreal checks out/clones, usually done via git hooks,
@@ -43,10 +39,7 @@ def setup(major: int, minor: int, patch: int, repo_root: Path, pat: str,
                 patch_legacy_linux_toolchain_packages(repo_root)
                 env = get_ubt_env(major, minor, unreal_root=repo_root) | (env or {})
         run_setup_script(repo_root, env, force=not (sys.platform == "linux" and version <= (5, 0)))
-    elif major == 4 and 6 <= minor < 11:
-        path = download_deps_from_cdn(major, minor, repo_root.parent / "zips")
-        untar(path, repo_root)
-    elif major == 4 and minor < 6:
+    elif major == 4 and minor <= 10:
         for path in download_deps_from_github(major, minor, patch, repo_root.parent / "zips", pat):
             unzip(path, repo_root)
     else:
@@ -137,37 +130,10 @@ def patch_gitdeps(major: int, minor: int, patch: int, root: Path):
         with ignore_path.open("a", encoding="utf-8") as ignore_file:
             ignore_file.write(f"{separator}{rule}\n")
 
-def download_deps_from_cdn(major: int, minor: int, cache_dir: Path) -> Path:
-    out_path = cache_dir / f"{major}-{minor}.tar.zst"
-    for archive in (out_path, cache_dir / f"UE_{major}.{minor}_setup.tar.zst"):
-        if archive.is_file():
-            return archive
-
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    logging.info("Downloading UE %d.%d dependencies from MEGA...", major, minor)
-    with TemporaryDirectory(dir=cache_dir) as download_dir:
-        execute([get_mega_get(), CDN_DEPS[major][minor], download_dir],
-                fail_msg="MEGAcmd download failed", output=ExecuteOutputOptions.FILE | ExecuteOutputOptions.STDOUT,
-                capture_to_file=True, close_stdin=True, on_host=True)
-        files = [path for path in Path(download_dir).rglob("*") if path.is_file()]
-        if len(files) != 1:
-            raise ValueError(f"MEGAcmd downloaded {len(files)} files for UE {major}.{minor}, expected one.")
-        files[0].replace(out_path)
-    return out_path
-
-
-def get_mega_get() -> Path:
-    candidates = [os.environ.get("UEMETA_MEGA_GET"), shutil.which("mega-get")]
-    for key in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"):
-        if root := os.environ.get(key):
-            candidates.append(str(Path(root) / "MEGAcmd/mega-get.bat"))
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file():
-            return Path(candidate)
-    raise FileNotFoundError("Install MEGAcmd or set UEMETA_MEGA_GET to its mega-get command.")
-
 # fetch from github
 def download_deps_from_github(major: int, minor: int, patch: int, cache_dir: Path, pat: str) -> list[Path]:
+    if major == 4 and 6 <= minor <= 10 and sys.platform != "win32":
+        raise NotImplementedError(f"UE {major}.{minor} dependency archives are available only for Windows.")
     urls = REMOTE_GIT_DEPS[major][minor].get(patch)
     if not urls:
         raise Exception(f"No known remote git deps for version {major}.{minor}.{patch}!")
@@ -180,27 +146,16 @@ def download_deps_from_github(major: int, minor: int, patch: int, cache_dir: Pat
         if not out_path.exists():
             if not pat:
                 raise ValueError("A GitHub PAT is required to fetch older Unreal dependencies.")
-            headers = {"Accept": "application/octet-stream", "User-Agent": "curl", "Authorization": f"token {pat}"}
+            request = Request(url, headers={"Accept": "application/octet-stream", "User-Agent": "curl"})
+            request.add_unredirected_header("Authorization", f"token {pat}")
             download_path = out_path.with_suffix(".download")
-            with urlopen(Request(url, headers=headers)) as response:
+            with urlopen(request) as response:
                 with download_path.open("wb") as download_file:
                     shutil.copyfileobj(response, download_file)
             download_path.replace(out_path)
         paths.append(out_path)
     logging.info(f"Downloaded dependencies from github!")
     return paths
-
-def untar(in_tar_zst: Path, out_dir: Path):
-    if not in_tar_zst.exists() or not in_tar_zst.is_file():
-        raise FileNotFoundError(f"{in_tar_zst} is not an existing file!")
-    if in_tar_zst.suffix != ".zst":
-        raise Exception(f"{in_tar_zst} is not a tar.zst file!")
-    if not out_dir.exists() or not out_dir.is_dir():
-        raise NotADirectoryError(f"{out_dir} is not an existing directory!")
-
-    logging.info(f"Extracting {in_tar_zst}...")
-    with tarfile.open(in_tar_zst, mode="r:zst") as tar:
-        tar.extractall(out_dir)
 
 def unzip(in_zip: Path, out_dir: Path):
     if not in_zip.exists() or not in_zip.is_file():
