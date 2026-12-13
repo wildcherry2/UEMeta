@@ -1,0 +1,37 @@
+#include "UEMeta/clang/MangleDb.hpp"
+#include "clang/AST/Mangle.h"
+#include "UEMeta/clang/Exception.hpp"
+#include "UEMeta/utility/Serializer.hpp"
+
+namespace UEMeta {
+
+    void MangleDb::registerMangledName(const clang::FunctionDecl* const fn, const Hash& decl_id) {
+        if (fn->isDependentContext() || mangled_fns.contains(decl_id)) return;
+        return mangleAndRegister(fn, decl_id);
+    }
+    void MangleDb::registerMangledName(const clang::CXXMethodDecl* const fn, const Hash& decl_id, const bool reflected) {
+        if (reflected || fn->isVirtual() || fn->isDependentContext() || mangled_fns.contains(decl_id) ) return;
+        return mangleAndRegister(fn, decl_id);
+    }
+
+    void MangleDb::serializeMangledNames() {
+        const auto& cfg = Config::getConfig();
+        if (cfg.getMode() != Config::Mode::Parser_CC) return; // for now
+        const auto arena = std::make_shared<google::protobuf::Arena>();
+        auto* names = google::protobuf::Arena::Create<ParserTypes::MangledNames>(arena.get());
+        for (const auto& [decl_id, mangled_name] : mangled_fns) {
+            auto* name = names->add_mangled_names();
+            name->set_mangled_name(mangled_name);
+            decl_id.putProtoHash(name->mutable_decl_id());
+        }
+
+        Serializer::getSerializer().saveToFile(names, arena);
+    }
+    absl::flat_hash_map<Hash, std::string> MangleDb::mangled_fns{};
+    void MangleDb::mangleAndRegister(const clang::FunctionDecl* fn, const Hash& decl_id) {
+        static clang::ASTNameGenerator name_generator(fn->getASTContext());
+        std::string mangled = name_generator.getName(fn);
+        if (mangled.empty()) throw DeclException(fn, "Failed to mangle function!");
+        mangled_fns.emplace(decl_id, std::move(mangled));
+    }
+}

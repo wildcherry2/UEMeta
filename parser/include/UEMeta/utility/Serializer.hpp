@@ -28,7 +28,7 @@ namespace UEMeta {
         void saveToString(const google::protobuf::Message* msg, std::string& out) const;
 
         template <ProtoMessage PT>
-            requires (TopLevelProto<PT> || std::same_as<PT, ParserTypes::ForwardDeclarationList> || std::same_as<PT, ParserTypes::ReflectionCache>)
+            requires (TopLevelProto<PT> || std::same_as<PT, ParserTypes::ForwardDeclarationList> || std::same_as<PT, ParserTypes::ReflectionCache> || std::same_as<PT, ParserTypes::MangledNames>)
         void saveToFile(const PT* msg, const std::shared_ptr<google::protobuf::Arena>& arena) {
             if (!msg)
                 throw std::invalid_argument("Failed to serialize because msg is null!");
@@ -57,6 +57,9 @@ namespace UEMeta {
             }
             else if constexpr (std::same_as<PT, ParserTypes::ReflectionCache>) {
                 out_file_path = out_dir / (is_json ? "cache.reflectionjson" : "cache.reflection");
+            }
+            else if constexpr (std::same_as<PT, ParserTypes::MangledNames>) {
+                out_file_path = out_dir / (is_json ? "mangled.targetsjson" : "mangled.targets");
             }
 
             saveToFile(msg, arena, std::move(out_file_path));

@@ -29,6 +29,7 @@ add_library(uemeta-parser-core STATIC
     src/utility/StablePath.cpp
     src/utility/HeartbeatLogger.cpp
     src/utility/Serializer.cpp
+        src/clang/MangleDb.cpp
 )
 
 include(cmake/Protobuf.cmake)
