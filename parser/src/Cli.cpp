@@ -182,7 +182,6 @@ UEMeta::Config::InitializationResult UEMeta::Config::initialize(int argc, char**
     }
 
     CLI::App main_app{"Parses C++ code into a mergeable intermediate representation.", "UEMeta"};
-    main_app.allow_windows_style_options();
     argv = main_app.ensure_utf8(argv);
 
     CLI::App* parser       = main_app.add_subcommand("parse", "Parse files from an AST or compile_commands.json")

@@ -1,0 +1,10 @@
+services:
+  unreal:
+    build:
+      args:
+        BASE_IMAGE: ubuntu:16.04
+        UE_PACKAGES: >-
+          mono-devel mono-xbuild mono-dmcs mono-reference-assemblies-4.0
+          lsb-release python dos2unix
+          cmake pkg-config libqt4-dev libgl1-mesa-dev libsdl2-dev
+        UE_CLANG: '3.5'

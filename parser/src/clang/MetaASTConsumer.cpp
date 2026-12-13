@@ -49,6 +49,10 @@ void UEMeta::MetaASTConsumer::Initialize(clang::ASTContext& context) {
 
 void UEMeta::MetaASTConsumer::HandleTranslationUnit(clang::ASTContext& context) {
     parse_logger.stop();
+    if (context.getDiagnostics().hasErrorOccurred()) {
+        UEM_ERROR("Skipping AST traversal for '{}' after Clang errors.", tu_name);
+        return;
+    }
     UEM_INFO("TU '{}' parsed!", tu_name);
     UEM_INFO("Starting AST traversal...");
     HeartbeatLogger traverse_logger("Traversing AST...");

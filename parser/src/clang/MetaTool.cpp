@@ -6,9 +6,12 @@
 #include <clang/Tooling/ArgumentsAdjusters.h>
 #include <clang/Tooling/CompilationDatabase.h>
 #include <clang/Tooling/JSONCompilationDatabase.h>
+#include <filesystem>
+#include <iterator>
 #include <llvm/Support/VirtualFileSystem.h>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "UEMeta/Cli.hpp"
@@ -16,6 +19,37 @@
 #include "UEMeta/clang/MetaFrontendAction.hpp"
 
 using namespace clang::tooling;
+
+namespace {
+    bool isClangBuiltinInclude(const std::string& argument) {
+        auto path = std::filesystem::path(argument).lexically_normal();
+        if (path.filename().empty())
+            path = path.parent_path();
+        if (path.filename() != "include")
+            return false;
+
+        const auto version_dir = path.parent_path();
+        const auto version = version_dir.filename().string();
+        const auto clang_dir = version_dir.parent_path();
+        const auto lib = clang_dir.parent_path().filename();
+        return !version.empty() && version.front() >= '0' && version.front() <= '9' &&
+            version.find_first_not_of("0123456789.") == std::string::npos && clang_dir.filename() == "clang" &&
+            (lib == "lib" || lib == "lib64");
+    }
+
+    void removeClangBuiltinIncludes(CommandLineArguments& args) {
+        constexpr std::string_view isystem = "-isystem";
+        for (auto arg = args.begin() + 1; arg != args.end();) {
+            // The in-process compiler must use the builtin headers from its own resource directory.
+            if (*arg == isystem && std::next(arg) != args.end() && isClangBuiltinInclude(*std::next(arg)))
+                arg = args.erase(arg, std::next(arg, 2));
+            else if (arg->starts_with(isystem) && isClangBuiltinInclude(arg->substr(isystem.size())))
+                arg = args.erase(arg);
+            else
+                ++arg;
+        }
+    }
+}
 
 /// @brief Removes configured Unreal build arguments before Clang parses the translation unit.
 CommandLineArguments UEMeta::MetaTool::stripUnneededUnrealBuildArgs(const CommandLineArguments& args) {
@@ -105,6 +139,7 @@ UEMeta::MetaTool::MetaTool() {
         const auto& cfg = Config::getConfig();
         // The driver name selects argument syntax inside LibTooling; it is not executed.
         adjusted.front() = cfg.prefersClang() ? "clang" : "clang-cl";
+        removeClangBuiltinIncludes(adjusted);
         auto out         = stripUnneededUnrealBuildArgs(adjusted);
         out.insert_range(out.end(), cfg.getAdditionalClangArgs());
         if (!cfg.prefersClang()) {

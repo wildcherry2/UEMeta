@@ -1,0 +1,6 @@
+services:
+  unreal:
+    build:
+      args:
+        BASE_IMAGE: ubuntu:20.04
+        UE_PACKAGES: mono-devel mono-xbuild libssl1.1 libicu66
