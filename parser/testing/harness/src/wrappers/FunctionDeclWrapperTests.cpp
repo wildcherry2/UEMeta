@@ -183,6 +183,24 @@ namespace {
         EXPECT_NE(UEMeta::Hash{first->metadata().decl_id()}, UEMeta::Hash{second->metadata().decl_id()});
     }
 
+    TEST_F(FunctionDeclWrapperTest, HashesVariadicEllipsesSeparatelyFromTemplatePacks) {
+        const auto functions = parse(R"cpp(
+            void select();
+            void select(...);
+            void select(int);
+            void select(int, ...);
+            template<class... T> void select(T...);
+            template<class... T> void select(T..., ...);
+        )cpp");
+        const std::vector<std::string_view> signatures{
+            "()", "(...)", "(int)", "(int,...)", "(@0...)<typename...> -> void", "(@0...,...)<typename...> -> void"};
+        ASSERT_EQ(functions.size(), signatures.size());
+        for (std::size_t index = 0; index < functions.size(); ++index) {
+            SCOPED_TRACE(signatures[index]);
+            expectId(serialize(functions[index])->metadata().decl_id(), functionId("::select", signatures[index]));
+        }
+    }
+
     TEST_F(FunctionDeclWrapperTest, RenamingANonTypeParameterPreservesQualifiedTypeArguments) {
         const auto functions = parse(R"cpp(
             struct Count {};

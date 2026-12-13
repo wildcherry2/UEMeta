@@ -162,6 +162,11 @@ namespace UEMeta {
                 const std::string parameter_type = Super::template_hash.getTypeHash(parameter->getType());
                 hasher.update(parameter_type.data(), parameter_type.size());
             }
+            if (Super::decl->isVariadic()) {
+                if (!first_parameter)
+                    hasher.update(",", 1);
+                hasher.update("...", 3);
+            }
             hasher.update(")", 1);
 
             // cv/ref qualifiers distinguish otherwise identical member overloads.

@@ -1,4 +1,7 @@
+#include <fstream>
+
 #include "CallableTest.hpp"
+#include "UEMeta/clang/MangleDb.hpp"
 #include "UEMeta/clang/wrappers/FunctionDeclWrapper.hpp"
 #include "clang/Basic/TargetInfo.h"
 
@@ -199,6 +202,44 @@ namespace {
             EXPECT_EQ(std::find(ids.begin(), ids.end(), id), ids.end());
             ids.push_back(id);
         }
+    }
+
+    TEST_F(MethodDeclWrapperTest, MangledTargetsIncludeBothVariadicOverloadsAndSkipIneligibleFunctions) {
+        const auto functions = parse(R"cpp(
+            struct MangleTargets {
+                void call(int);
+                void call(int, ...);
+                void deleted() = delete;
+                consteval int immediate() { return 1; }
+                MangleTargets();
+                ~MangleTargets();
+            };
+            consteval int immediate_free() { return 2; }
+        )cpp");
+        ASSERT_EQ(functions.size(), 7u);
+        std::vector<UEMeta::Hash> fixture_ids;
+        for (auto* method : llvm::ArrayRef(functions).drop_back()) {
+            const auto* message = serialize(method);
+            ASSERT_NE(message, nullptr);
+            fixture_ids.emplace_back(message->func_id());
+        }
+        const auto* immediate = UEMeta::FunctionDeclWrapper{functions.back(), arena}.toIntermediateRepresentation();
+        fixture_ids.emplace_back(immediate->metadata().decl_id());
+
+        UEMeta::MangleDb::serializeMangledNames();
+        const auto path = UEMeta::Config::getConfig().getOutputDirectory().getUnderlyingPath() / "mangled.targets";
+        std::ifstream input(path, std::ios::binary);
+        ParserTypes::MangledNames targets;
+        ASSERT_TRUE(targets.ParseFromIstream(&input));
+        const std::vector<UEMeta::Hash> expected{functionId("::MangleTargets::call", "(int)"),
+                                                functionId("::MangleTargets::call", "(int,...)")};
+        std::vector<UEMeta::Hash> actual;
+        for (const auto& target : targets.mangled_names()) {
+            const UEMeta::Hash id{target.decl_id()};
+            if (std::ranges::contains(fixture_ids, id))
+                actual.push_back(id);
+        }
+        EXPECT_TRUE(std::is_permutation(actual.begin(), actual.end(), expected.begin(), expected.end()));
     }
 
     TEST_F(MethodDeclWrapperTest, DeletedAndDefaultedMembersRetainDefinitionAndEvaluationFlags) {

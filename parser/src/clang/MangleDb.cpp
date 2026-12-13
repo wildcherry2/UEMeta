@@ -1,4 +1,5 @@
 #include "UEMeta/clang/MangleDb.hpp"
+#include "clang/AST/DeclCXX.h"
 #include "clang/AST/Mangle.h"
 #include "UEMeta/clang/Exception.hpp"
 #include "UEMeta/utility/Serializer.hpp"
@@ -8,6 +9,7 @@ namespace UEMeta {
     void MangleDb::registerMangledName(const clang::FunctionDecl* const fn, const Hash& decl_id) {
         if (Config::getConfig().getMode() != Config::Mode::Parser_CC // for now
             || fn->isDependentContext()
+            || fn->isConsteval()
             || mangled_fns.contains(decl_id)) return;
         return mangleAndRegister(fn, decl_id);
     }
@@ -15,7 +17,10 @@ namespace UEMeta {
         if (Config::getConfig().getMode() != Config::Mode::Parser_CC // for now
             || reflected
             || fn->isVirtual()
+            || fn->isDeleted()
+            || fn->isConsteval()
             || fn->isDependentContext()
+            || llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(fn)
             || mangled_fns.contains(decl_id)) return;
         return mangleAndRegister(fn, decl_id);
     }

@@ -12,6 +12,9 @@ namespace UEMeta {
      */
     class MangleDb final {
     public:
+
+        // todo ctors/dtors, which can have multiple manglings; other funcs can't unless virtual
+
         /// Register a non-member function
         static void registerMangledName(const clang::FunctionDecl* fn, const Hash& decl_id);
         /// Register a member function
