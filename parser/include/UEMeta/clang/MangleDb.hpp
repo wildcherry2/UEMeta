@@ -6,7 +6,7 @@
 namespace UEMeta {
     /**
      * @brief Stores mangled names of functions that can't be discovered indirectly (via vtable or reflection) or
-     * reproduced via codegen (functions in a dependent context).
+     * reproduced via codegen (functions in a dependent context). Names that shouldn't be mangled are handled as well.
      * These functions will need AOBs to be found and used directly.
      * @note It's harmless to try to register functions; if they don't meet the preconditions, it returns early.
      */
