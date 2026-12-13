@@ -3,18 +3,21 @@ from collections import defaultdict
 from functools import partial
 from pathlib import Path
 
+from utility import parse_version
+
+
 def __make_local_gitdep_map() -> dict[int, dict[int, dict[int, Path]]]:
     out: dict[int, dict[int, dict[int, Path]]] = defaultdict(partial(defaultdict, dict))
     external_path = Path(__file__).resolve().parent.parent / "external"
     if not external_path.exists() or not external_path.is_dir():
         raise Exception(f"external_path for local git dep patches does not exist: {external_path}")
-    pattern = re.compile(r"^Commit\.gitdeps\.(?P<version>(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+))\.xml$",
-               flags=re.MULTILINE)
+    pattern = re.compile(r"Commit\.gitdeps\.(\d+\.\d+\.\d+)\.xml")
     for file in external_path.iterdir():
-        match = pattern.match(file.name)
+        match = pattern.fullmatch(file.name)
         if not match:
             raise Exception(f"unable to parse out version from {file.name}")
-        out[int(match.group("major"))][int(match.group("minor"))][int(match.group("patch"))] = file
+        major, minor, patch = parse_version(match[1])
+        out[major][minor][patch] = file
     return out
 
 LOCAL_GIT_DEPS = __make_local_gitdep_map()

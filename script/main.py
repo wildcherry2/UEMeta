@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 from upg import generate_compile_commands
-from upg.write_compile_commands.get_parser_clang_args import get_parser_clang_args
+from upg.parser_clang_args import get_parser_clang_args
 from utility import generate_proto, invoke_parser_cc
 
 if __name__ == "__main__":

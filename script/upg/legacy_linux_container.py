@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from utility.execute import ContainerExecution, container_execution, execute
+from utility.execute import ContainerExecution
 
 
 def linux_container_profile(version: tuple[int, int]) -> str:
@@ -73,29 +73,3 @@ def legacy_linux_container(version: tuple[int, int], version_name: str, intermed
                     if completed:
                         raise RuntimeError(message) from exc
                     logging.warning(message)
-
-
-def native_container_compile_arguments(intermediate: Path, directory: Path, arguments: list[str], *,
-                                       compiler: str | None = None) -> list[str]:
-    container = container_execution.get()
-    assert container is not None
-    if compiler is None:
-        _, path = execute(["which", "clang++"], cwd=directory, close_stdin=True)
-        compiler = path.strip()
-    _, banner = execute([compiler, "--version"], cwd=directory, close_stdin=True)
-    version = re.search(r"\bclang version (\d+)\.(\d+)\b", banner)
-    if version is None:
-        raise ValueError(f"Could not determine Clang ABI for {compiler!r} in the container")
-    abi = f"{version[1]}.{version[2]}" if int(version[1]) < 4 else version[1]
-
-    # The host parser reads the same libc headers as the container's native compiler.
-    sysroot = intermediate / ".uemeta" / "container-sysroots" / container.container_id[:12]
-    if not (sysroot / "usr/include").is_dir():
-        sysroot.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=sysroot.parent) as temp:
-            staging = Path(temp) / "sysroot"
-            (staging / "usr").mkdir(parents=True)
-            execute(["cp", "-RL", "/usr/include", staging / "usr/include"], cwd=directory, close_stdin=True)
-            staging.rename(sysroot)
-    arguments = [argument for argument in arguments if argument != "-I/usr/include"]
-    return [compiler, f"--sysroot={sysroot}", f"-fclang-abi-compat={abi}", *arguments]
