@@ -45,5 +45,5 @@ if __name__ == "__main__":
     #todo extract all setup files and archive somewhere
     #todo clear old git branches after switching
     #todo make exes runnable?
-    #todo versions that accept msvc 2015 and 2013 need independent builds?
+    #todo allow reflection files as inputs alongside ast caches
     #todo clang abi differences also might need separate compilations if unreal doesn't force compatibility with specific versions (https://github.com/llvm/llvm-project/blob/main/clang/include/clang/Basic/ABIVersions.def)

@@ -380,3 +380,24 @@ message ReflectionCache {
   repeated MethodReflectionInfo methods = 3;
   repeated FieldReflectionInfo fields = 4;
 }
+
+// contains a list of mangled names and their corresponding identity hashes.
+// any functions in this list are nonvirtual and not reflected, meaning they need
+// an AOB scan to locate them in the binary
+message MangledNames {
+  message MangledName {
+    string mangled_name = 1;
+    Hash decl_id = 2;
+  }
+
+  repeated MangledName mangled_names = 1;
+}
+
+// contains a list of function locations (AOBs) and their corresponding identity hashes.
+message FunctionLocations {
+  message FunctionLocation {
+    string aob = 1;
+    Hash decl_id = 2;
+  }
+  repeated FunctionLocation function_locations = 1;
+}
