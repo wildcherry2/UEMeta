@@ -15,7 +15,6 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 
 namespace UEMeta {
     /**
@@ -30,15 +29,15 @@ namespace UEMeta {
                                        clang::SourceManager& source_manager);
 
         // Wrappers register potential reflection declarations in source order, supplying
-        // the identities/names used in ReflectionCache. Only reflected declarations with
-        // a nonzero identity enter the output maps. Calls are idempotent and require
-        // Unreal extensions to be enabled.
-        static void registerReflectable(const clang::RecordDecl* decl, const Hash& decl_id);
-        static void registerReflectable(const clang::CXXMethodDecl* decl, const Hash& owner_id, const Hash& func_id);
-        static void registerReflectable(const clang::EnumDecl* decl, const Hash& decl_id);
-        static void registerReflectable(const clang::FieldDecl* decl, const Hash& owner_id, std::string_view name);
+        // the identities/names used in ReflectionCache. Returns whether the declaration
+        // is reflected, including on repeat calls. Only reflected declarations with
+        // nonzero identities enter the output maps. Calls require Unreal extensions.
+        static bool registerReflectable(const clang::RecordDecl* decl, const Hash& decl_id);
+        static bool registerReflectable(const clang::CXXMethodDecl* decl, const Hash& owner_id, const Hash& func_id);
+        static bool registerReflectable(const clang::EnumDecl* decl, const Hash& decl_id);
+        static bool registerReflectable(const clang::FieldDecl* decl, const Hash& owner_id, std::string_view name);
         // Legacy UENUM namespaces use the identity of their sole unscoped enum.
-        static void registerReflectable(const clang::NamespaceDecl* decl, const Hash& enum_id);
+        static bool registerReflectable(const clang::NamespaceDecl* decl, const Hash& enum_id);
 
         // Write the cache only while parsing compile_commands with Unreal extensions enabled.
         static void serializeReflectionCache();
@@ -94,8 +93,8 @@ namespace UEMeta {
         // query file's path until it matches to a path in this map or we find the Build.cs file; this ensures that you also get the nearest package.
         static std::unordered_map<std::filesystem::path, std::string> package_root_to_package_name_map;
 
-        // Cache both positive and negative registrations so annotations are claimed only once.
-        static llvm::DenseSet<const clang::Decl*> registered_decls;
+        // Stores the reflection status of each checked declaration.
+        static llvm::DenseMap<const clang::Decl*, bool> refl_visited_decls;
 
         using PackageName = std::string_view;
         static absl::flat_hash_map<Hash, PackageName>                      cached_records;

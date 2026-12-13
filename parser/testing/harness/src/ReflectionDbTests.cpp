@@ -263,11 +263,11 @@ namespace {
             Config::getConfig().setUnrealExtensionsForTesting(enabled);
             const TypeParam* decl = nullptr;
             if constexpr (std::same_as<TypeParam, clang::CXXMethodDecl>)
-                ReflectionDb::registerReflectable(decl, {}, {});
+                EXPECT_FALSE(ReflectionDb::registerReflectable(decl, {}, {}));
             else if constexpr (std::same_as<TypeParam, clang::FieldDecl>)
-                ReflectionDb::registerReflectable(decl, {}, "field");
+                EXPECT_FALSE(ReflectionDb::registerReflectable(decl, {}, "field"));
             else
-                ReflectionDb::registerReflectable(decl, {});
+                EXPECT_FALSE(ReflectionDb::registerReflectable(decl, {}));
             const auto cache = this->readSerializedCache();
             EXPECT_EQ(cache.ByteSizeLong(), 0u);
         }
@@ -679,6 +679,9 @@ namespace {
 
     TEST_F(ReflectionDbTest, LegacyNamespaceCanBeRegisteredAfterItsEnumWasQueried) {
         parse("UENUM() namespace Legacy { enum Type { Value }; }", [](clang::ASTContext& context) {
+            const auto* enumeration = find<clang::EnumDecl>(context, "Legacy::Type");
+            ASSERT_NE(enumeration, nullptr);
+            EXPECT_TRUE(ReflectionDb::registerReflectable(enumeration, identity(enumeration)));
             expectPackages(context, {{"Legacy::Type", "DummyModule"}, {"Legacy", "DummyModule"}, {"Legacy::Type", "DummyModule"}});
         });
     }
@@ -795,8 +798,9 @@ namespace {
             [](clang::ASTContext& context) {
                 auto* target = find<clang::RecordDecl>(context, "Target");
                 ASSERT_NE(target, nullptr);
-                EXPECT_TRUE(package(target).empty());
+                EXPECT_FALSE(ReflectionDb::registerReflectable(target, identity(target)));
                 add(context, ParserTypes::REFLECTION_KIND_USTRUCT, 0, 0);
+                EXPECT_FALSE(ReflectionDb::registerReflectable(target, identity(target)));
                 EXPECT_TRUE(package(target).empty());
                 ReflectionDb::reset();
                 add(context, ParserTypes::REFLECTION_KIND_USTRUCT, 0, 0);
@@ -1021,6 +1025,7 @@ namespace {
             USTRUCT() struct Owner { UPROPERTY() int field; UFUNCTION() void method(); };
             UENUM() enum class Kind { Value };
             UENUM() namespace Legacy { enum Type { Value }; }
+            USTRUCT() struct WithoutIdentity {};
         )cpp", [](clang::ASTContext& context) {
             const auto make_id = [](uint64_t value) {
                 UEMeta::Hash id{};
@@ -1035,15 +1040,17 @@ namespace {
             auto* enumeration = find<clang::EnumDecl>(context, "Kind");
             auto* space = find<clang::NamespaceDecl>(context, "Legacy");
             auto* legacy_enum = find<clang::EnumDecl>(context, "Legacy::Type");
+            auto* without_identity = find<clang::RecordDecl>(context, "WithoutIdentity");
             for (unsigned repeat = 0; repeat < 2; ++repeat) {
                 std::string stored_name = "serialized_field";
-                ReflectionDb::registerReflectable(owner, owner_id);
-                ReflectionDb::registerReflectable(field, owner_id, stored_name);
+                EXPECT_TRUE(ReflectionDb::registerReflectable(owner, owner_id));
+                EXPECT_TRUE(ReflectionDb::registerReflectable(field, owner_id, stored_name));
                 stored_name.assign("changed");
-                ReflectionDb::registerReflectable(method, owner_id, func_id);
-                ReflectionDb::registerReflectable(enumeration, enum_id);
-                ReflectionDb::registerReflectable(space, legacy_id);
-                ReflectionDb::registerReflectable(legacy_enum, legacy_id);
+                EXPECT_TRUE(ReflectionDb::registerReflectable(method, owner_id, func_id));
+                EXPECT_TRUE(ReflectionDb::registerReflectable(enumeration, enum_id));
+                EXPECT_TRUE(ReflectionDb::registerReflectable(space, legacy_id));
+                EXPECT_TRUE(ReflectionDb::registerReflectable(legacy_enum, legacy_id));
+                EXPECT_TRUE(ReflectionDb::registerReflectable(without_identity, {}));
             }
             ParserTypes::ReflectionCache cache;
             for (unsigned repeat = 0; repeat < 2; ++repeat) {

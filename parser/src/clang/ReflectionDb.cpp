@@ -21,7 +21,7 @@ llvm::DenseMap<clang::FileID, std::set<UEMeta::ReflectionDb::ReflectionMacro, st
 llvm::DenseMap<clang::FileID, std::set<UEMeta::ReflectionDb::DeclWithSource, std::less<>>>  UEMeta::ReflectionDb::file_to_decl_source_map;
 llvm::DenseMap<clang::FileID, std::string_view>                                             UEMeta::ReflectionDb::file_to_reflected_package_map;
 std::unordered_map<std::filesystem::path, std::string>                                      UEMeta::ReflectionDb::package_root_to_package_name_map;
-llvm::DenseSet<const clang::Decl*>                                                          UEMeta::ReflectionDb::registered_decls;
+llvm::DenseMap<const clang::Decl*, bool>                                                 UEMeta::ReflectionDb::refl_visited_decls;
 absl::flat_hash_map<UEMeta::Hash, std::string_view>                                         UEMeta::ReflectionDb::cached_records;
 absl::flat_hash_map<UEMeta::Hash, std::pair<std::string_view, bool>>                        UEMeta::ReflectionDb::cached_enums;
 absl::flat_hash_map<UEMeta::Hash, absl::flat_hash_set<std::string>>                         UEMeta::ReflectionDb::cached_fields;
@@ -47,27 +47,31 @@ void UEMeta::ReflectionDb::addReflectionMacro(clang::FileID file_id, ParserTypes
     computePackageIfNeeded(file_id, source_manager);
 }
 
-void UEMeta::ReflectionDb::registerReflectable(const clang::RecordDecl* decl, const Hash& decl_id) {
-    if (!unrealEnabled() || !decl || registered_decls.contains(decl))
-        return;
-    if (!decl->isThisDeclarationADefinition())
-        return;
+bool UEMeta::ReflectionDb::registerReflectable(const clang::RecordDecl* decl, const Hash& decl_id) {
+    if (!unrealEnabled() || !decl || !decl->isThisDeclarationADefinition())
+        return false;
+    if (const auto it = refl_visited_decls.find(decl); it != refl_visited_decls.end())
+        return it->second;
     static constexpr FlagT REFL_FLAGS =
         ParserTypes::REFLECTION_KIND_UCLASS | ParserTypes::REFLECTION_KIND_USTRUCT | ParserTypes::REFLECTION_KIND_UINTERFACE;
     const std::string_view package = getPackageIfReflected(decl, decl->getBeginLoc(), decl->getBraceRange().getBegin(), REFL_FLAGS);
-    registered_decls.insert(decl);
-    if (!package.empty() && decl_id) {
+    const bool reflected = !package.empty();
+    refl_visited_decls.try_emplace(decl, reflected);
+    if (reflected && decl_id) {
         cached_records.insert_or_assign(decl_id, package);
     }
+    return reflected;
 }
 
-void UEMeta::ReflectionDb::registerReflectable(const clang::CXXMethodDecl* decl, const Hash& owner_id, const Hash& func_id) {
-    if (!unrealEnabled() || !decl || registered_decls.contains(decl))
-        return;
+bool UEMeta::ReflectionDb::registerReflectable(const clang::CXXMethodDecl* decl, const Hash& owner_id, const Hash& func_id) {
+    if (!unrealEnabled() || !decl)
+        return false;
+    if (const auto it = refl_visited_decls.find(decl); it != refl_visited_decls.end())
+        return it->second;
     // Implicit methods have no written annotation. Their borrowed source locations
     // can point at the owning record's name and incorrectly claim its USTRUCT/UCLASS.
     if (decl->isImplicit())
-        return;
+        return false;
     clang::SourceRange range = decl->getSourceRange();
     if (decl->hasInlineBody() || decl->doesThisDeclarationHaveABody()) {
         if (const auto* body = decl->getBody()) {
@@ -75,62 +79,74 @@ void UEMeta::ReflectionDb::registerReflectable(const clang::CXXMethodDecl* decl,
         }
     }
     const std::string_view package = getPackageIfReflected(decl, range.getBegin(), range.getEnd(), ParserTypes::REFLECTION_KIND_UFUNCTION);
-    registered_decls.insert(decl);
-    if (!package.empty() && owner_id && func_id) {
+    const bool reflected = !package.empty();
+    refl_visited_decls.try_emplace(decl, reflected);
+    if (reflected && owner_id && func_id) {
         cached_methods[owner_id].insert(func_id);
     }
+    return reflected;
 }
 
-void UEMeta::ReflectionDb::registerReflectable(const clang::EnumDecl* decl, const Hash& decl_id) {
-    if (!unrealEnabled() || !decl || registered_decls.contains(decl))
-        return;
-    if (!decl->isThisDeclarationADefinition())
-        return;
+bool UEMeta::ReflectionDb::registerReflectable(const clang::EnumDecl* decl, const Hash& decl_id) {
+    if (!unrealEnabled() || !decl || !decl->isThisDeclarationADefinition())
+        return false;
+    if (const auto it = refl_visited_decls.find(decl); it != refl_visited_decls.end())
+        return it->second;
     // A legacy namespace annotation belongs to its enum's cache identity.
     if (const auto* space = llvm::dyn_cast<clang::NamespaceDecl>(decl->getDeclContext())) {
         registerReflectable(space, decl_id);
-        if (registered_decls.contains(decl))
-            return;
+        if (refl_visited_decls.lookup(decl))
+            return true;
     }
     const std::string_view package =
         getPackageIfReflected(decl, decl->getBeginLoc(), decl->getBraceRange().getBegin(), ParserTypes::REFLECTION_KIND_UENUM);
-    registered_decls.insert(decl);
-    if (!package.empty() && decl_id) {
+    const bool reflected = !package.empty();
+    refl_visited_decls.try_emplace(decl, reflected);
+    if (reflected && decl_id) {
         cached_enums.insert_or_assign(decl_id, std::pair{package, false});
     }
+    return reflected;
 }
 
-void UEMeta::ReflectionDb::registerReflectable(const clang::FieldDecl* decl, const Hash& owner_id, std::string_view name) {
-    if (!unrealEnabled() || !decl || registered_decls.contains(decl))
-        return;
+bool UEMeta::ReflectionDb::registerReflectable(const clang::FieldDecl* decl, const Hash& owner_id, std::string_view name) {
+    if (!unrealEnabled() || !decl)
+        return false;
+    if (const auto it = refl_visited_decls.find(decl); it != refl_visited_decls.end())
+        return it->second;
     const clang::SourceRange range   = decl->getSourceRange();
     const std::string_view   package = getPackageIfReflected(decl, range.getBegin(), range.getEnd(), ParserTypes::REFLECTION_KIND_UPROPERTY);
-    registered_decls.insert(decl);
-    if (!package.empty() && owner_id) {
+    const bool reflected = !package.empty();
+    refl_visited_decls.try_emplace(decl, reflected);
+    if (reflected && owner_id) {
         cached_fields[owner_id].emplace(name);
     }
+    return reflected;
 }
 
-void UEMeta::ReflectionDb::registerReflectable(const clang::NamespaceDecl* decl, const Hash& enum_id) {
-    if (!unrealEnabled() || !decl || registered_decls.contains(decl))
-        return;
+bool UEMeta::ReflectionDb::registerReflectable(const clang::NamespaceDecl* decl, const Hash& enum_id) {
+    if (!unrealEnabled() || !decl)
+        return false;
+    if (const auto it = refl_visited_decls.find(decl); it != refl_visited_decls.end())
+        return it->second;
     // A reflected namespace must contain exactly one unscoped enum definition.
     if (std::distance(decl->decls_begin(), decl->decls_end()) != 1)
-        return;
+        return false;
     const auto* enum_decl = llvm::dyn_cast<clang::EnumDecl>(*decl->decls_begin());
     if (!enum_decl || !enum_decl->isThisDeclarationADefinition() || enum_decl->isScoped())
-        return;
+        return false;
 
     const clang::SourceLocation begin   = decl->getBeginLoc();
     const clang::SourceLocation end     = begin.getLocWithOffset(10 + static_cast<int>(decl->getName().size()));
     const std::string_view      package = getPackageIfReflected(decl, begin, end, ParserTypes::REFLECTION_KIND_UENUM);
-    registered_decls.insert(decl);
-    if (!package.empty()) {
-        registered_decls.insert(enum_decl);
+    const bool reflected = !package.empty();
+    refl_visited_decls.try_emplace(decl, reflected);
+    if (reflected) {
+        refl_visited_decls.insert_or_assign(enum_decl, true);
         if (enum_id) {
             cached_enums.insert_or_assign(enum_id, std::pair{package, true});
         }
     }
+    return reflected;
 }
 
 void UEMeta::ReflectionDb::serializeReflectionCache() {
@@ -350,7 +366,7 @@ std::string_view UEMeta::ReflectionDb::getPackageIfReflected(const clang::Decl* 
 
 #ifdef UEM_TESTING
 void UEMeta::ReflectionDb::reset() {
-    registered_decls.clear();
+    refl_visited_decls.clear();
     file_to_reflection_macro_map.clear();
     file_to_decl_source_map.clear();
     file_to_reflected_package_map.clear();
