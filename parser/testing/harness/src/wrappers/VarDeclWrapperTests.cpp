@@ -121,6 +121,22 @@ namespace {
         EXPECT_NE(identity(primary), identity(serialize(changed[0])));
     }
 
+    TEST_F(VarDeclWrapperTest, TemplateNameAndTypeHaveSeparateHashInputs) {
+        const auto variables = parse(R"cpp(
+            struct A {};
+            struct BarA {};
+            template<class T> A fooBar;
+            template<class T> BarA foo;
+        )cpp");
+        ASSERT_EQ(variables.size(), 2u);
+        auto& context = variables.front()->getASTContext();
+        auto policy = context.getPrintingPolicy();
+        policy.FullyQualifiedName = true;
+        context.setPrintingPolicy(policy);
+        expectId(serialize(variables[0])->metadata().decl_id(), variableId("::fooBar-A<typename>"));
+        expectId(serialize(variables[1])->metadata().decl_id(), variableId("::foo-BarA<typename>"));
+    }
+
     TEST_F(VarDeclWrapperTest, PreservesMetadataDocumentationInitializerAndArena) {
         const auto variables = parse(R"cpp(namespace Outer::Inner {
             /// Variable documentation.
@@ -439,7 +455,7 @@ namespace {
         expectVersioned(count.value(), "3");
         auto expected =
             builtinVariable("::value", "const T", 0, ParserTypes::VAR_STORAGE_CLASS_UNSPECIFIED, ParserTypes::CONSTANT_EVALUATION_CONSTEXPR, "Count");
-        *expected.mutable_metadata()         = metadata("::value", variableId("::valueconst @0<typename,int>"), 0);
+        *expected.mutable_metadata()         = metadata("::value", variableId("::value-const @0<typename,int>"), 0);
         *expected.mutable_template_details() = proto<ParserTypes::TemplateDetails>(R"pb(
             specialization_kind: TEMPLATE_SPECIALIZATION_NONE
             parameters {
@@ -471,7 +487,7 @@ namespace {
         ASSERT_TRUE(llvm::isa<clang::VarTemplatePartialSpecializationDecl>(variables[1]));
         ASSERT_TRUE(llvm::isa<clang::VarTemplateSpecializationDecl>(variables[2]));
         const auto* primary    = serialize(variables[0]);
-        const auto  primary_id = variableId("::selectedconst int<typename,int>");
+        const auto  primary_id = variableId("::selected-const int<typename,int>");
         expectId(primary->metadata().decl_id(), primary_id);
         EXPECT_EQ(UEMeta::DeclDb::queryDecl(primary_id), variables[0]);
         const auto* partial       = serialize(variables[1]);
@@ -520,7 +536,7 @@ namespace {
         primary_id.putProtoHash(partial_details.mutable_primary_template_decl_id()->mutable_decl_id());
         auto expected_partial                        = builtinVariable("::selected", "const int", 1, ParserTypes::VAR_STORAGE_CLASS_UNSPECIFIED,
                                                                        ParserTypes::CONSTANT_EVALUATION_CONSTEXPR, "1");
-        *expected_partial.mutable_metadata()         = metadata("::selected", variableId("::selectedconst int<typename><@0 *,2>"), 1);
+        *expected_partial.mutable_metadata()         = metadata("::selected", variableId("::selected-const int<typename><@0 *,2>"), 1);
         *expected_partial.mutable_template_details() = partial_details;
         expectProto(*partial, expected_partial);
 
@@ -539,7 +555,7 @@ namespace {
         primary_id.putProtoHash(explicit_details.mutable_primary_template_decl_id()->mutable_decl_id());
         auto expected_explicit                        = builtinVariable("::selected", "const int", 2, ParserTypes::VAR_STORAGE_CLASS_UNSPECIFIED,
                                                                         ParserTypes::CONSTANT_EVALUATION_CONSTEXPR, "2");
-        *expected_explicit.mutable_metadata()         = metadata("::selected", variableId("::selectedconst int<int,3>"), 2);
+        *expected_explicit.mutable_metadata()         = metadata("::selected", variableId("::selected-const int<int,3>"), 2);
         *expected_explicit.mutable_template_details() = explicit_details;
         expectProto(*explicit_spec, expected_explicit);
     }
@@ -559,7 +575,7 @@ namespace {
                 type { type_name { versions { source_versions: "test-version" value: "int" } } is_builtin_or_template: true }
             }
         )pb"));
-        expectId(message->metadata().decl_id(), variableId("::unregisteredint<int>"));
+        expectId(message->metadata().decl_id(), variableId("::unregistered-int<int>"));
     }
 
     TEST_F(VarDeclWrapperTest, TemplateIdentityIncludesDeclaredTypeAndParameterKindsButNotDefaultsOrNames) {
@@ -592,7 +608,7 @@ namespace {
                 type { type_name { versions { source_versions: "test-version" value: "int" } } is_builtin_or_template: true }
             }
         )pb"));
-        expectId(primary->metadata().decl_id(), variableId("::packedint<int...>"));
+        expectId(primary->metadata().decl_id(), variableId("::packed-int<int...>"));
         const auto* specialization = serialize(variables[1]);
         ASSERT_EQ(specialization->template_details().specialized_parameters_size(), 3);
         for (int index = 0; index < 3; ++index) {
@@ -605,9 +621,9 @@ namespace {
         }
         EXPECT_EQ(specialization->template_details().parameters_size(), 0);
         ASSERT_TRUE(specialization->template_details().has_primary_template_decl_id());
-        expectId(specialization->template_details().primary_template_decl_id().decl_id(), variableId("::packedint<int...>"));
+        expectId(specialization->template_details().primary_template_decl_id().decl_id(), variableId("::packed-int<int...>"));
         EXPECT_EQ(specialization->template_details().specialization_kind(), ParserTypes::TEMPLATE_SPECIALIZATION_EXPLICIT);
-        expectId(specialization->metadata().decl_id(), variableId("::packedint<1,2,3>"));
+        expectId(specialization->metadata().decl_id(), variableId("::packed-int<1,2,3>"));
         expectVersioned(specialization->default_value(), "6");
         EXPECT_NE(identity(primary), identity(specialization));
     }
@@ -620,12 +636,12 @@ namespace {
             template<> int packed<0, 12, 3> = 0;
         )cpp");
         ASSERT_EQ(variables.size(), 4u);
-        expectId(serialize(variables[0])->metadata().decl_id(), variableId("::packedint<int,int...>"));
-        expectId(serialize(variables[1])->metadata().decl_id(), variableId("::packedint<0>"));
+        expectId(serialize(variables[0])->metadata().decl_id(), variableId("::packed-int<int,int...>"));
+        expectId(serialize(variables[1])->metadata().decl_id(), variableId("::packed-int<0>"));
         const auto* first  = serialize(variables[2]);
         const auto* second = serialize(variables[3]);
-        expectId(first->metadata().decl_id(), variableId("::packedint<0,1,23>"));
-        expectId(second->metadata().decl_id(), variableId("::packedint<0,12,3>"));
+        expectId(first->metadata().decl_id(), variableId("::packed-int<0,1,23>"));
+        expectId(second->metadata().decl_id(), variableId("::packed-int<0,12,3>"));
         EXPECT_NE(identity(first), identity(second));
     }
 

@@ -564,7 +564,7 @@ namespace {
                 type { type_name { versions { source_versions: "test-version" value: "int" } } is_builtin_or_template: true }
             }
         )pb");
-        expectProto(*serialize(functions[1]), expectedMethod("select", functionId("::Owner::select", "(int)<int> -> int"), specialized_traits));
+        expectProto(*serialize(functions[1]), expectedMethod("select", functionId("::Owner::select", "(int)<int> -> int", primary_id), specialized_traits));
         expectUnregistered(functions[1]);
     }
 

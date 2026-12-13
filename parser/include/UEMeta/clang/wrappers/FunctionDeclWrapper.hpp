@@ -7,6 +7,7 @@
 #include "UEMeta/clang/MangleDb.hpp"
 #include "boost/hash2/hash_append.hpp"
 #include "boost/hash2/xxh3.hpp"
+#include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/PrettyPrinter.h"
 #include "clang/AST/QualTypeNames.h"
@@ -159,7 +160,8 @@ namespace UEMeta {
                 if (!first_parameter)
                     hasher.update(",", 1);
                 first_parameter = false;
-                const std::string parameter_type = Super::template_hash.getTypeHash(parameter->getType());
+                const auto canonical_type = Super::getASTContext().getCanonicalParamType(parameter->getType());
+                const std::string parameter_type = Super::template_hash.getTypeHash(canonical_type);
                 hasher.update(parameter_type.data(), parameter_type.size());
             }
             if (Super::decl->isVariadic()) {
@@ -204,6 +206,33 @@ namespace UEMeta {
                 const std::string return_type = Super::template_hash.getTypeHash(Super::decl->getDeclaredReturnType().getCanonicalType());
                 hasher.update(" -> ", 4);
                 hasher.update(return_type.data(), return_type.size());
+            }
+
+            for (const auto* attribute : Super::decl->template specific_attrs<clang::EnableIfAttr>()) {
+                std::string predicate = " enable_if(";
+                llvm::raw_string_ostream os{predicate};
+                Super::template_hash.printExpression(os, attribute->getCond());
+                os << ')';
+                hasher.update(predicate.data(), predicate.size());
+            }
+
+            if (primary_template) {
+                Hash primary_hash{};
+                if (const auto* registered = std::get_if<Hash>(&primary_template_id)) {
+                    primary_hash = *registered;
+                }
+                else {
+                    // Keep the hash stable when the specialization is visited ahead of its primary.
+                    const auto* primary = primary_template->getTemplatedDecl();
+                    if (const auto* definition = primary->getDefinition())
+                        primary = definition;
+                    const FunctionDeclWrapper wrapper(llvm::cast<T>(primary), Super::arena, Super::getTemplateContext());
+                    ParserTypes::FunctionCommon scratch;
+                    primary_hash = wrapper.computeDeclIdWithTemplateDetails(wrapper.computeFQN(), &scratch);
+                }
+                hasher.update(" primary ", 9);
+                boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, primary_hash.a);
+                boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, primary_hash.b);
             }
 
             return Hash{hasher};

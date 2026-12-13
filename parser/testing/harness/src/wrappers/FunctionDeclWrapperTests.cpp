@@ -201,6 +201,44 @@ namespace {
         }
     }
 
+    TEST_F(FunctionDeclWrapperTest, ParameterIdentityUsesCanonicalTypesAndIgnoresTopLevelCv) {
+        const auto functions = parse(R"cpp(
+            namespace N {
+                struct Value {};
+                using Alias = Value;
+                void select(Alias*, const int);
+                void select(Value* const, int) {}
+                void select(const Value*, int);
+            }
+        )cpp");
+        ASSERT_EQ(functions.size(), 3u);
+        const UEMeta::Hash first{serialize(functions[0])->metadata().decl_id()};
+        expectId(serialize(functions[1])->metadata().decl_id(), first);
+        EXPECT_NE(UEMeta::Hash{serialize(functions[2])->metadata().decl_id()}, first);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, FunctionParameterRenamesInDecltypeAndRequiresKeepIdentity) {
+        const auto functions = parse(R"cpp(
+            template<class T> auto select(T input) -> decltype(input) requires (sizeof(input) > 1);
+            template<class T> auto select(T value) -> decltype(value) requires (sizeof(value) > 1) { return value; }
+        )cpp");
+        ASSERT_EQ(functions.size(), 2u);
+        const UEMeta::Hash first{serialize(functions[0])->metadata().decl_id()};
+        expectId(serialize(functions[1])->metadata().decl_id(), first);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, ClangEnableIfPredicatesDistinguishOverloads) {
+        const auto functions = parse(R"cpp(
+            int select(int input) __attribute__((enable_if(input == 1, "one")));
+            int select(int input) __attribute__((enable_if(input == 2, "two")));
+            int select(int value) __attribute__((enable_if(value == 1, "first"))) { return 1; }
+        )cpp", {"--target=x86_64-unknown-linux-gnu"});
+        ASSERT_EQ(functions.size(), 3u);
+        const UEMeta::Hash first{serialize(functions[0])->metadata().decl_id()};
+        EXPECT_NE(UEMeta::Hash{serialize(functions[1])->metadata().decl_id()}, first);
+        expectId(serialize(functions[2])->metadata().decl_id(), first);
+    }
+
     TEST_F(FunctionDeclWrapperTest, RenamingANonTypeParameterPreservesQualifiedTypeArguments) {
         const auto functions = parse(R"cpp(
             struct Count {};
@@ -405,8 +443,8 @@ namespace {
         expectId(serialize(functions[1])->metadata().decl_id(), bool_id);
         const auto* long_specialization = serialize(functions[2]);
         const auto* bool_specialization = serialize(functions[3]);
-        expectId(long_specialization->metadata().decl_id(), functionId("::select", "(int)<int> -> long"));
-        expectId(bool_specialization->metadata().decl_id(), functionId("::select", "(int)<int> -> bool"));
+        expectId(long_specialization->metadata().decl_id(), functionId("::select", "(int)<int> -> long", long_id));
+        expectId(bool_specialization->metadata().decl_id(), functionId("::select", "(int)<int> -> bool", bool_id));
         expectId(long_specialization->common().template_details().primary_template_decl_id().decl_id(), long_id);
         expectId(bool_specialization->common().template_details().primary_template_decl_id().decl_id(), bool_id);
     }
@@ -502,7 +540,7 @@ namespace {
         primary_id.putProtoHash(traits.mutable_template_details()->mutable_primary_template_decl_id()->mutable_decl_id());
         const auto* message = serialize(functions[1]);
         expectProto(message->common(), traits);
-        expectId(message->metadata().decl_id(), functionId("::select", "(int)<int,2> -> int"));
+        expectId(message->metadata().decl_id(), functionId("::select", "(int)<int,2> -> int", primary_id));
     }
 
     TEST_F(FunctionDeclWrapperTest, SpecializationWithoutRegisteredPrimaryDoesNotInventAReference) {
@@ -517,7 +555,34 @@ namespace {
                 type { type_name { versions { source_versions: "test-version" value: "int" } } is_builtin_or_template: true }
             }
         )pb");
-        expectProto(serialize(functions[1])->common(), traits);
+        const auto* early = serialize(functions[1]);
+        expectProto(early->common(), traits);
+        expectUnregistered(functions[0]);
+
+        const UEMeta::Hash primary_id{serialize(functions[0])->metadata().decl_id()};
+        const auto* late = serialize(functions[1]);
+        expectId(early->metadata().decl_id(), functionId("::select", "(int)<int> -> void", primary_id));
+        expectId(late->metadata().decl_id(), UEMeta::Hash{early->metadata().decl_id()});
+        expectId(late->common().template_details().primary_template_decl_id().decl_id(), primary_id);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, SpecializationsOfConstrainedOverloadsHashTheirOwnPrimary) {
+        const auto functions = parse(R"cpp(
+            template<class T> int select(T) { return 0; }
+            template<> int select<int>(int) { return 1; }
+
+            template<class T> requires (sizeof(T) > 0)
+            int select(T) { return 2; }
+            template<> int select<int>(int) { return 3; }
+        )cpp", {"--target=x86_64-unknown-linux-gnu"});
+        ASSERT_EQ(functions.size(), 4u);
+        const UEMeta::Hash first_primary{serialize(functions[0])->metadata().decl_id()};
+        const UEMeta::Hash first_specialization{serialize(functions[1])->metadata().decl_id()};
+        const UEMeta::Hash second_primary{serialize(functions[2])->metadata().decl_id()};
+        const UEMeta::Hash second_specialization{serialize(functions[3])->metadata().decl_id()};
+        EXPECT_EQ(first_specialization, functionId("::select", "(int)<int> -> int", first_primary));
+        EXPECT_EQ(second_specialization, functionId("::select", "(int)<int> -> int", second_primary));
+        EXPECT_NE(first_specialization, second_specialization);
     }
 
     TEST_F(FunctionDeclWrapperTest, MethodsThroughBaseFunctionPointersKeepTheirKindsQualifiersAndRecordOwnership) {
@@ -568,7 +633,12 @@ namespace {
                 )pb");
             }
             // serialize accepts FunctionDecl*, so this exercises the base-pointer instantiation, not MethodDeclWrapper.
-            expectProto(*serialize(functions[index]), expectedFunction("::Owner::" + names[index], signatures[index], index, traits));
+            auto expected = expectedFunction("::Owner::" + names[index], signatures[index], index, traits);
+            if (index == 7) {
+                const auto primary_id = functionId("::Owner::choose", signatures[6]);
+                functionId("::Owner::choose", signatures[7], primary_id).putProtoHash(expected.mutable_metadata()->mutable_decl_id());
+            }
+            expectProto(*serialize(functions[index]), expected);
             expectUnregistered(functions[index]);
         }
     }
@@ -608,7 +678,7 @@ namespace {
             *argument->mutable_type() = builtin(type);
             const auto* message       = serialize(specialization);
             expectProto(message->common(), traits);
-            expectId(message->metadata().decl_id(), functionId("::twice", "(" + type + ")<" + type + "> -> " + type));
+            expectId(message->metadata().decl_id(), functionId("::twice", "(" + type + ")<" + type + "> -> " + type, primary_id));
             ++count;
         }
         EXPECT_EQ(count, 3);

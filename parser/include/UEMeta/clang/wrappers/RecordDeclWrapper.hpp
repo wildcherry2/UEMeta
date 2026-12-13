@@ -31,7 +31,7 @@ namespace UEMeta {
         using IntermediateRepresentation = std::variant<ParserTypes::TLRecordDeclaration*, std::vector<ParserTypes::TLGlobalVariableDeclaration*>>;
 
         explicit RecordDeclWrapper(const clang::RecordDecl* decl, const std::shared_ptr<google::protobuf::Arena>& arena,
-                                   TemplateContext enclosing = {}) : DeclWrapper(decl, arena, std::move(enclosing)) {}
+                                   TemplateContext enclosing = {});
 
         /**
          * Returns one record for an ordinary or field-owned definition, or a vector of variables
@@ -54,6 +54,7 @@ namespace UEMeta {
 
         [[nodiscard]] std::string computeFQN() const;
         [[nodiscard]] Hash        computeDeclIdWithTemplateDetails(std::string_view fqn, ParserTypes::TLRecordDeclaration* p_msg) const;
+        [[nodiscard]] std::optional<Hash> getOwnerIdentity() const;
         [[nodiscard]] const clang::ASTRecordLayout* getLayout(const clang::RecordDecl* record) const;
         [[nodiscard]] ParserTypes::AccessSpecifier  getAccess(clang::AccessSpecifier access, const clang::RecordDecl* record) const;
 

@@ -108,7 +108,8 @@ UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(std
             putTypeRef(type_name, type_query, type_ref_or_anon->mutable_type_ref());
         }
         if (described_template || specialization) [[unlikely]] {
-            const auto hash_type = template_hash.getTypeHash(declared_type);
+            const auto hash_type = template_hash.getTypeHash(declared_type.getCanonicalType());
+            hasher.update("-", 1);
             hasher.update(hash_type.data(), hash_type.size());
         }
     }

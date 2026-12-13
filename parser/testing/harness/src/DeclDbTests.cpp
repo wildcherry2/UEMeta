@@ -446,7 +446,7 @@ namespace {
             DeclDb::serializeIfNeeded(variable);
             DeclDb::serializeIfNeeded(variable);
         }
-        const std::vector<Hash> ids{variableId("::ordinary"), variableId("::local"), variableId("::value@0<typename>")};
+        const std::vector<Hash> ids{variableId("::ordinary"), variableId("::local"), variableId("::value-@0<typename>")};
         for (std::size_t i = 0; i < variables.size(); ++i) {
             const auto id = ids[i / 2];
             expectQuery(DeclDb::queryDeclIdentity(variables[i]), id);

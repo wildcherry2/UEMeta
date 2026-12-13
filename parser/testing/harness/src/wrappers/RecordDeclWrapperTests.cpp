@@ -17,9 +17,14 @@ namespace {
     using Variables   = std::vector<ParserTypes::TLGlobalVariableDeclaration*>;
     using RecordError = UEMeta::DeclException<clang::RecordDecl>;
 
-    UEMeta::Hash recordId(std::string_view name, std::string_view template_signature = "") {
+    UEMeta::Hash recordId(std::string_view name, std::string_view template_signature = "", std::optional<UEMeta::Hash> owner = std::nullopt) {
         boost::hash2::xxh3_128 hasher;
         boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, name);
+        if (owner) {
+            hasher.update(" owner ", 7);
+            boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, owner->a);
+            boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, owner->b);
+        }
         hasher.update(template_signature.data(), template_signature.size());
         return UEMeta::Hash{hasher};
     }
@@ -239,16 +244,55 @@ namespace {
         auto* definition = records[1]->getDefinition();
         ASSERT_NE(definition, nullptr);
 
-        ASSERT_NE(serialize(records.front()), nullptr);
+        const auto* owner = serialize(records.front());
+        ASSERT_NE(owner, nullptr);
+        const UEMeta::Hash owner_id{owner->metadata().decl_id()};
         UEMeta::DeclDb::serializeIfNeeded(definition);
-        expectRegistered(definition, recordId("::Owner<@0>::Nested"));
+        expectRegistered(definition, recordId("::Owner<@0>::Nested", "", owner_id));
 
         const auto partial = llvm::find_if(records, [](const auto* record) {
             return llvm::isa<clang::ClassTemplatePartialSpecializationDecl>(record);
         });
         ASSERT_NE(partial, records.end());
         UEMeta::DeclDb::serializeIfNeeded(*partial);
-        expectRegistered(*partial, recordId("::Owner<@0>::Partial<@1 *>", "<typename><@1 *>"));
+        expectRegistered(*partial, recordId("::Owner<@0>::Partial<@1 *>", "<typename><@1 *>", owner_id));
+    }
+
+    TEST_F(RecordDeclWrapperTest, ConstrainedSpecializationsDistinguishTheirNestedRecords) {
+        const auto records = parse(R"cpp(
+            template<class T> struct Box {};
+            template<class T> requires (sizeof(T) == 1)
+            struct Box<T> { struct Entry {}; };
+            template<class T> requires (sizeof(T) > 1)
+            struct Box<T> { struct Entry {}; };
+        )cpp");
+        ASSERT_EQ(records.size(), 5u);
+        ASSERT_NE(serialize(records[0]), nullptr);
+        const auto* first = serialize(records[1]);
+        const auto* second = serialize(records[3]);
+        ASSERT_NE(first, nullptr);
+        ASSERT_NE(second, nullptr);
+        const auto first_id = recordId("::Box<@0>::Entry", "", UEMeta::Hash{first->metadata().decl_id()});
+        const auto second_id = recordId("::Box<@0>::Entry", "", UEMeta::Hash{second->metadata().decl_id()});
+        EXPECT_NE(first_id, second_id);
+        expectRegistered(records[2], first_id);
+        expectRegistered(records[4], second_id);
+    }
+
+    TEST_F(RecordDeclWrapperTest, NestedIdentityDoesNotDependOnOwnerRegistration) {
+        const auto records = parse(R"cpp(
+            template<class T> struct Outer { template<class U> struct Inner { struct Leaf {}; }; };
+        )cpp");
+        ASSERT_EQ(records.size(), 3u);
+        const auto* leaf = serialize(records[2]);
+        ASSERT_NE(leaf, nullptr);
+        const UEMeta::Hash leaf_id{leaf->metadata().decl_id()};
+        EXPECT_EQ(UEMeta::DeclDb::queryDeclIdentity(records[0]), UEMeta::DeclDb::QueryResult{false});
+        EXPECT_EQ(UEMeta::DeclDb::queryDeclIdentity(records[1]), UEMeta::DeclDb::QueryResult{false});
+
+        UEMeta::DeclDb::reset();
+        ASSERT_NE(serialize(records[0]), nullptr);
+        expectRegistered(records[2], leaf_id);
     }
 
     class RecordDeclWrapperDeathTest : public RecordDeclWrapperTest {};
@@ -645,12 +689,13 @@ namespace {
         *expected.add_fields() = field("value", "int", 32, 0);
         expectProto(*serialize(records[0]), expected);
         expected = record("::Owner", 1, ParserTypes::RECORD_KIND_STRUCT, 1, 1);
-        nestedHash(expected, recordId("::Owner::Inner"));
+        const auto inner_id = recordId("::Owner::Inner", "", recordId("::Owner"));
+        nestedHash(expected, inner_id);
         auto member                = field("member", "::Owner::Inner", 8, 0);
-        *member.mutable_type_ref() = fieldType(reference("::Owner::Inner", recordId("::Owner::Inner")));
+        *member.mutable_type_ref() = fieldType(reference("::Owner::Inner", inner_id));
         *expected.add_fields()     = member;
         expectProto(*serialize(records[1]), expected);
-        expectRegistered(records[2], recordId("::Owner::Inner"));
+        expectRegistered(records[2], inner_id);
     }
 
     TEST_F(RecordDeclWrapperTest, NestedTypesPublishOnlyDirectHashesAndAreNotEmittedTwice) {
@@ -662,10 +707,11 @@ namespace {
         };)cpp");
         ASSERT_EQ(records.size(), 3u);
         auto expected = record("::Outer", 0, ParserTypes::RECORD_KIND_STRUCT, 2, 1);
-        nestedHash(expected, recordId("::Outer::Inner"));
+        const auto inner_id = recordId("::Outer::Inner", "", recordId("::Outer"));
+        nestedHash(expected, inner_id);
         nestedHash(expected, enumId("::Outer::Mode"));
         auto value                = field("value", "::Outer::Inner", 8, 0);
-        *value.mutable_type_ref() = fieldType(reference("::Outer::Inner", recordId("::Outer::Inner")));
+        *value.mutable_type_ref() = fieldType(reference("::Outer::Inner", inner_id));
         *expected.add_fields()    = value;
         auto mode                 = field("mode", "::Outer::Mode", 8, 8, 1);
         *mode.mutable_type_ref()  = fieldType(reference("::Outer::Mode", enumId("::Outer::Mode")));
@@ -674,8 +720,8 @@ namespace {
         expectProto(*serialize(records[0]), expected);
         const auto files = addedFiles(before);
         ASSERT_EQ(files.size(), 3u);
-        expectOutput(outputPath(metadata("::Outer::Inner", recordId("::Outer::Inner"), 1), "recordbin"));
-        expectOutput(outputPath(metadata("::Outer::Inner::Leaf", recordId("::Outer::Inner::Leaf"), 2), "recordbin"));
+        expectOutput(outputPath(metadata("::Outer::Inner", inner_id, 1), "recordbin"));
+        expectOutput(outputPath(metadata("::Outer::Inner::Leaf", recordId("::Outer::Inner::Leaf", "", inner_id), 2), "recordbin"));
         expectOutput(outputPath(metadata("::Outer::Mode", enumId("::Outer::Mode"), 3), "enumbin"));
         const auto after = outputFiles();
         for (auto* child : records[0]->decls()) {
@@ -703,7 +749,8 @@ namespace {
         };)cpp");
         ASSERT_EQ(records.size(), 4u);
         auto expected = record("::Outer", 0, ParserTypes::RECORD_KIND_STRUCT, 32, 8);
-        nestedHash(expected, recordId("::Outer::Later"));
+        const auto later_id = recordId("::Outer::Later", "", recordId("::Outer"));
+        nestedHash(expected, later_id);
         nestedHash(expected, enumId("::Outer::Mode"));
         auto early      = field("before", "::Outer::Later *", 64, 0);
         auto early_type = builtin("::Outer::Later *");
@@ -711,7 +758,7 @@ namespace {
         *early.mutable_type_ref() = fieldType(early_type);
         *expected.add_fields()    = early;
         auto late                 = field("after", "::Outer::Later *", 64, 64, 1);
-        *late.mutable_type_ref()  = fieldType(reference("::Outer::Later *", recordId("::Outer::Later")));
+        *late.mutable_type_ref()  = fieldType(reference("::Outer::Later *", later_id));
         *expected.add_fields()    = late;
         auto unknown              = field("unknown", "::Outer::Missing *", 64, 128, 2);
         *unknown.mutable_type_ref()->mutable_type_ref()->mutable_is_builtin_or_template() = boolean(false);
@@ -1248,7 +1295,7 @@ namespace {
         expectProto(method.common().template_details(), details);
         EXPECT_EQ(method.GetArena(), arena.get());
         auto expected = record("::Owner", 0, ParserTypes::RECORD_KIND_STRUCT, 1, 1);
-        nestedHash(expected, recordId("::Owner::Nested<@0>", "<typename>"));
+        nestedHash(expected, recordId("::Owner::Nested<@0>", "<typename>", recordId("::Owner")));
         expectProto(actual->nested_hashes(), expected.nested_hashes());
         EXPECT_EQ(actual->bases_size(), 0);
         EXPECT_FALSE(actual->has_template_details());

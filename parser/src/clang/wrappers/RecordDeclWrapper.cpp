@@ -53,15 +53,15 @@
  * If that embedded record contains semantic anonymous storage, it becomes the receiving
  * scope for those members: "nearest non-semantically-anonymous" does NOT mean "nearest
  * record with its own name". Each wrapper's output record fixes that receiving scope.
- * Clang's getNonTransparentContext() is not a general anonymous-record flattening operation;
- * we use it only for the file-context check, and recurse through storage fields for raising.
+ * Clang's getNonTransparentContext() supports the file-context check. Raising members still
+ * recurses through their storage fields.
  *
  * There are also two separate kinds of DeclDb bookkeeping. Marking a node visited prevents
  * the outer AST visitor from serializing something already consumed here. Only record/enum
  * nodes need that tracking in this wrapper: fields, methods, enumerators and template wrappers
  * are not independent top-level output candidates. Giving a node an identity makes it a
- * reference target. A named record's fully qualified name (FQN), together with
- * its template details, determines its identity. Registering it before reading the members
+ * reference target. A named record's identity includes its fully qualified name (FQN),
+ * its template details and its owning record's identity. Registering it before reading the members
  * allows self-references without a later repair pass.
  *
  * Schema helpers setVersioned* and putTypeRef attach values to the current configured
@@ -197,12 +197,53 @@ std::string UEMeta::RecordDeclWrapper::computeFQN() const {
     return clang::TypeName::getFullyQualifiedName(type, getASTContext(), getTypePrintingPolicy(type), true);
 }
 
+namespace {
+    UEMeta::TemplateContext enclosingRecordTemplateContext(const clang::DeclContext* context) {
+        const auto* record = llvm::dyn_cast<clang::RecordDecl>(context->getNonTransparentContext());
+        if (!record)
+            return {};
+        if (const auto* definition = record->getDefinition())
+            record = definition;
+        return UEMeta::TemplateHashPrinter(record, enclosingRecordTemplateContext(record->getDeclContext())).getTemplateContext();
+    }
+}
+
+UEMeta::RecordDeclWrapper::RecordDeclWrapper(const clang::RecordDecl* decl, const std::shared_ptr<google::protobuf::Arena>& arena,
+                                           TemplateContext enclosing) :
+    DeclWrapper(decl, arena, decl && enclosing.getSpellings().empty() ? enclosingRecordTemplateContext(decl->getDeclContext())
+                                                                     : std::move(enclosing)) {}
+
+std::optional<UEMeta::Hash> UEMeta::RecordDeclWrapper::getOwnerIdentity() const {
+    auto* context = decl->getDeclContext();
+    while (const auto* owner = llvm::dyn_cast<clang::RecordDecl>(context->getNonTransparentContext())) {
+        context = owner->getDeclContext();
+        if (!owner->hasNameForLinkage())
+            continue;
+        const auto registered = DeclDb::queryDeclIdentity(owner);
+        if (const auto* identity = std::get_if<Hash>(&registered))
+            return *identity;
+
+        // Compute the owner's identity from the AST when a nested definition is parsed independently.
+        if (const auto* definition = owner->getDefinition())
+            owner = definition;
+        const RecordDeclWrapper wrapper(owner, arena);
+        ParserTypes::TLRecordDeclaration scratch;
+        return wrapper.computeDeclIdWithTemplateDetails(wrapper.computeFQN(), &scratch);
+    }
+    return std::nullopt;
+}
+
 UEMeta::Hash UEMeta::RecordDeclWrapper::computeDeclIdWithTemplateDetails(std::string_view fqn, ParserTypes::TLRecordDeclaration* p_msg) const {
     // Record identity combines the FQN with the same template fragments used by the other wrappers.
     boost::hash2::xxh3_128 hasher;
     const std::string hash_fqn = template_hash.hasTemplateParameters() ? template_hash.getTypeHash(getASTContext().getCanonicalTagType(decl))
                                                                       : std::string(fqn);
     boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, hash_fqn);
+    if (const auto owner = getOwnerIdentity()) {
+        hasher.update(" owner ", 7);
+        boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, owner->a);
+        boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, owner->b);
+    }
     const auto* cxx = llvm::dyn_cast<clang::CXXRecordDecl>(decl);
     if (!cxx)
         return Hash{hasher};

@@ -237,9 +237,17 @@ void UEMeta::TemplateHashPrinter::printExpression(llvm::raw_ostream& os, const c
         explicit Printer(const TemplateHashPrinter& hash_printer) : hash_printer(hash_printer) {}
 
         bool handledStmt(clang::Stmt* stmt, llvm::raw_ostream& os) override {
-            const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(stmt);
-            if (const auto* param = llvm::dyn_cast_or_null<clang::NonTypeTemplateParmDecl>(ref ? ref->getDecl() : nullptr)) {
-                return hash_printer.printTemplateParameter(os, param, param->getDepth(), param->getIndex());
+            if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(stmt)) {
+                if (const auto* param = llvm::dyn_cast<clang::NonTypeTemplateParmDecl>(ref->getDecl())) {
+                    return hash_printer.printTemplateParameter(os, param, param->getDepth(), param->getIndex());
+                }
+                if (const auto* param = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl())) {
+                    const auto* owner = llvm::dyn_cast<clang::FunctionDecl>(param->getDeclContext());
+                    if (owner && owner->getCanonicalDecl() == hash_printer.decl->getCanonicalDecl()) {
+                        os << "@arg" << param->getFunctionScopeIndex();
+                        return true;
+                    }
+                }
             }
             else if (const auto* pack = llvm::dyn_cast<clang::SizeOfPackExpr>(stmt)) {
                 if (const auto spelling = hash_printer.templateSpelling(pack->getPack()); !spelling.empty()) {
