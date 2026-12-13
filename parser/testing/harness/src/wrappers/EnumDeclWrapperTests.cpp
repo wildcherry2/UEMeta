@@ -129,7 +129,7 @@ namespace {
             enumerators { name: "Alias" value { versions { source_versions: "test-version" value: "1" } } }
             enumerators { name: "Maximum" value { versions { source_versions: "test-version" value: "9223372036854775807" } } }
         )pb");
-        *expected.mutable_metadata() = metadata("::Example::State", enumId("::Example::State"), 0, "/// Enum documentation.");
+        *expected.mutable_metadata() = metadata("::Example::State", enumId("Example::State"), 0, "/// Enum documentation.");
         expectProto(*message, expected);
     }
 
@@ -150,7 +150,7 @@ namespace {
             EXPECT_EQ(message->enumerators_size(), counts[index]);
             expectVersioned(message->underlying_type(), types[index]);
             expectMetadata(message->metadata(), names[index]);
-            expectId(message->metadata().decl_id(), enumId(names[index]));
+            expectId(message->metadata().decl_id(), enumId(std::string_view{names[index]}.substr(2)));
             EXPECT_FALSE(message->metadata().has_documentation());
         }
         const auto* plain = asEnum(enums[0]);
@@ -176,7 +176,7 @@ namespace {
         const auto* message = asEnum(enums[0]);
         ASSERT_NE(message, nullptr);
         expectMetadata(message->metadata(), "::Bits");
-        expectId(message->metadata().decl_id(), enumId("::Bits"));
+        expectId(message->metadata().decl_id(), enumId("Bits"));
         EXPECT_EQ(message->scope(), ParserTypes::ENUM_SCOPE_CLASS);
         expectVersioned(message->underlying_type(), "Word");
         ASSERT_EQ(message->enumerators_size(), 1);
@@ -192,7 +192,7 @@ namespace {
         const auto* message = asEnum(enums[0]);
         ASSERT_NE(message, nullptr);
         expectMetadata(message->metadata(), "::N::Direction");
-        expectId(message->metadata().decl_id(), enumId("::N::Direction"));
+        expectId(message->metadata().decl_id(), enumId("N::Direction"));
         expectVersioned(message->underlying_type(), "int");
         EXPECT_EQ(message->scope(), ParserTypes::ENUM_SCOPE_UNSCOPED);
         ASSERT_EQ(message->enumerators_size(), 2);
@@ -259,9 +259,9 @@ namespace {
             underlying_type { versions { source_versions: "test-version" value: "short" } }
             enumerators { name: "Value" value { versions { source_versions: "test-version" value: "1" } } }
         )pb");
-        *expected.mutable_metadata() = metadata("::Relocated", enumId("::Relocated"), 0, "/// Earlier enum.", "before.hpp");
+        *expected.mutable_metadata() = metadata("::Relocated", enumId("Relocated"), 0, "/// Earlier enum.", "before.hpp");
         expectProto(*earlier, expected);
-        *expected.mutable_metadata() = metadata("::Relocated", enumId("::Relocated"), 1, "/// Later enum.", "after.hpp");
+        *expected.mutable_metadata() = metadata("::Relocated", enumId("Relocated"), 1, "/// Later enum.", "after.hpp");
         expected.mutable_enumerators(0)->mutable_value()->mutable_versions(0)->set_value("2");
         expectProto(*later, expected);
     }
@@ -322,7 +322,7 @@ namespace {
         EXPECT_TRUE(variables[0]->is_anon_enum_value());
     }
 
-    TEST_F(EnumDeclWrapperTest, FileScopeAnonymousNamespaceFlattensOnlyUnnamedEnumerators) {
+    TEST_F(EnumDeclWrapperTest, FileScopeAnonymousNamespacePreservesNamedEnumDisplayName) {
         const auto enums = parse("namespace { enum Named { Member }; enum { Constant = 9 }; }");
         ASSERT_EQ(enums.size(), 2u);
         auto& context = enums[0]->getASTContext();
@@ -333,7 +333,7 @@ namespace {
         const auto* named = asEnum(enums[0]);
         ASSERT_NE(named, nullptr);
         expectMetadata(named->metadata(), "(anonymous namespace)::Named");
-        expectId(named->metadata().decl_id(), enumId("(anonymous namespace)::Named"));
+        expectId(named->metadata().decl_id(), enumId("Named"));
 
         const auto unnamed = EnumDeclWrapper{enums[1], arena}.toIntermediateRepresentation();
         ASSERT_TRUE(std::holds_alternative<Variables>(unnamed));

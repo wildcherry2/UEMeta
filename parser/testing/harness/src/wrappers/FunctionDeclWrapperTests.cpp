@@ -40,7 +40,7 @@ namespace {
         EXPECT_EQ(UEMeta::DeclDb::queryDecl(id), functions[0]);
     }
 
-    TEST_F(FunctionDeclWrapperTest, FileScopeAnonymousNamespaceAppearsInNamesAndIds) {
+    TEST_F(FunctionDeclWrapperTest, FileScopeAnonymousNamespaceAppearsInDisplayNames) {
         const auto functions = parse(R"cpp(namespace {
             void hidden();
             template<class T> void hiddenTemplate(T value);
@@ -48,10 +48,29 @@ namespace {
         ASSERT_EQ(functions.size(), 2u);
         const auto* ordinary = serialize(functions[0]);
         const auto* templated = serialize(functions[1]);
-        expectProto(ordinary->metadata(), metadata("(anonymous namespace)::hidden", functionId("(anonymous namespace)::hidden"), 0));
+        expectProto(ordinary->metadata(), metadata("(anonymous namespace)::hidden", functionId("::hidden"), 0));
         expectProto(templated->metadata(),
                     metadata("(anonymous namespace)::hiddenTemplate",
-                             functionId("(anonymous namespace)::hiddenTemplate", "(@0)<typename><> -> void"), 1));
+                             functionId("::hiddenTemplate", "(@0)<typename><> -> void"), 1));
+    }
+
+    TEST_F(FunctionDeclWrapperTest, AnonymousNamespacesDoNotAffectFunctionNamesOrParameterTypesInIds) {
+        const auto identity = [this](std::string_view source) {
+            UEMeta::DeclDb::reset();
+            const auto functions = parse(source);
+            if (functions.size() != 1u) {
+                ADD_FAILURE() << "Expected a single function";
+                return UEMeta::Hash{};
+            }
+            return UEMeta::Hash{serialize(functions.front())->metadata().decl_id()};
+        };
+        const auto global = identity("struct A { struct B {}; }; void use(A::B*);");
+        EXPECT_EQ(identity("namespace { namespace { struct A { struct B {}; }; void use(A::B*); } }"), global);
+
+        const auto named = identity("namespace N { struct A { struct B {}; }; void use(A::B*); }");
+        EXPECT_EQ(identity("namespace N { namespace { struct A { struct B {}; }; void use(A::B*); } }"), named);
+        EXPECT_EQ(identity("namespace { namespace N { struct A { struct B {}; }; void use(A::B*); } }"), named);
+        EXPECT_NE(named, global);
     }
 
     TEST_F(FunctionDeclWrapperTest, DistinguishesStorageClassesIncludingCLinkageDeclarations) {
@@ -256,6 +275,21 @@ namespace {
         ASSERT_EQ(functions.size(), 2u);
         const UEMeta::Hash first{serialize(functions[0])->metadata().decl_id()};
         expectId(serialize(functions[1])->metadata().decl_id(), first);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, NonTypeParameterAliasesAndFunctionPackNamesKeepIdentity) {
+        const auto functions = parse(R"cpp(
+            using Index = int;
+            template<Index... N> void select();
+            template<int... N> void select() {}
+            template<class... T> void count(T... input) requires (sizeof...(input) > 0);
+            template<class... T> void count(T... value) requires (sizeof...(value) > 0) {}
+        )cpp");
+        ASSERT_EQ(functions.size(), 4u);
+        const UEMeta::Hash select_id{serialize(functions[0])->metadata().decl_id()};
+        expectId(serialize(functions[1])->metadata().decl_id(), select_id);
+        const UEMeta::Hash count_id{serialize(functions[2])->metadata().decl_id()};
+        expectId(serialize(functions[3])->metadata().decl_id(), count_id);
     }
 
     TEST_F(FunctionDeclWrapperTest, ClangEnableIfPredicatesDistinguishOverloads) {
@@ -526,6 +560,26 @@ namespace {
         EXPECT_EQ(serialize(functions[2])->common().template_details().parameters(0).constraint(), "N::Any<>");
     }
 
+    TEST_F(FunctionDeclWrapperTest, ConceptIdentityUsesResolvedNameAndCanonicalTypeArguments) {
+        const std::string concepts = R"cpp(
+            namespace First { template<class T, class U> concept Fit = sizeof(T) == sizeof(U); }
+            namespace Second { template<class T, class U> concept Fit = sizeof(T) > sizeof(U); }
+            using Index = int;
+        )cpp";
+        const auto imported = parse(concepts + "using First::Fit; template<Fit<Index> T> void select(T);");
+        const auto qualified = parse(concepts + "template<::First::Fit<int> T> void select(T);");
+        const auto different = parse(concepts + "using Second::Fit; template<Fit<Index> T> void select(T);");
+        ASSERT_EQ(imported.size(), 1u);
+        ASSERT_EQ(qualified.size(), 1u);
+        ASSERT_EQ(different.size(), 1u);
+
+        const UEMeta::Hash first{serialize(imported[0])->metadata().decl_id()};
+        UEMeta::DeclDb::reset();
+        expectId(serialize(qualified[0])->metadata().decl_id(), first);
+        UEMeta::DeclDb::reset();
+        EXPECT_NE(UEMeta::Hash{serialize(different[0])->metadata().decl_id()}, first);
+    }
+
     TEST_F(FunctionDeclWrapperTest, RequiresClausesPreserveHeadTrailingAndCombinedExpressionsAndDistinguishOverloads) {
         const auto functions = parse(R"cpp(
             template<class T> concept Small = sizeof(T) <= 4;
@@ -547,6 +601,45 @@ namespace {
         const auto& expression = serialize(functions[4])->common().template_details().requirement();
         EXPECT_NE(expression.find("requires (T value)"), std::string::npos);
         EXPECT_NE(expression.find("value + value;"), std::string::npos);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, RequiresExpressionParametersUseTheirPositionsInTheHash) {
+        const auto identity = [this](std::string_view source) {
+            UEMeta::DeclDb::reset();
+            const auto functions = parse(source);
+            if (functions.size() != 1u) {
+                ADD_FAILURE() << "Expected a single function";
+                return UEMeta::Hash{};
+            }
+            return UEMeta::Hash{serialize(functions.front())->metadata().decl_id()};
+        };
+        const auto original = identity(R"cpp(
+            template<class T> concept Result = true;
+            template<class T, class... Ts> void select(T, Ts...)
+                requires requires(T value, Ts... inputs) {
+                    typename T::Type;
+                    { value.read() } noexcept -> Result;
+                    requires (sizeof...(inputs) > 0);
+                };
+        )cpp");
+        EXPECT_EQ(identity(R"cpp(
+            template<class T> concept Result = true;
+            template<class U, class... Us> void select(U, Us...)
+                requires requires(U item, Us... rest) {
+                    typename U::Type;
+                    { item.read() } noexcept -> Result;
+                    requires (sizeof...(rest) > 0);
+                };
+        )cpp"), original);
+        EXPECT_NE(identity(R"cpp(
+            template<class T> concept Result = true;
+            template<class T, class... Ts> void select(T, Ts...)
+                requires requires(T value, Ts... inputs) {
+                    typename T::Type;
+                    { value.read() } -> Result;
+                    requires (sizeof...(inputs) > 0);
+                };
+        )cpp"), original);
     }
 
     TEST_F(FunctionDeclWrapperTest, ExplicitSpecializationReferencesItsPrimaryAndIncludesConcreteArgumentsInIdentity) {
@@ -729,7 +822,7 @@ namespace {
         traits.mutable_return_type()->clear_is_builtin_or_template();
         *traits.mutable_return_type()->mutable_forward_decl_index() = versioned<ParserTypes::VersionedUint64>(0);
         traits.mutable_parameters(0)->mutable_type_ref()->set_forward_decl_index(0);
-        expectProto(*serialize(functions[0]), expectedFunction("::forward", "(::Node &)", 1, traits));
+        expectProto(*serialize(functions[0]), expectedFunction("::forward", "(Node &)", 1, traits));
     }
 
     TEST_F(FunctionDeclWrapperTest, StaticAndMemberToFileWriteOnlyFunctionFilesWithoutReadingThemBack) {

@@ -365,7 +365,7 @@ namespace {
         DeclDb::serializeIfNeeded(decls[3]); // A written redeclaration after the definition still counts.
         const auto id = std::is_same_v<TypeParam, clang::FunctionDecl> ? functionId("::Target")
                        : std::is_same_v<TypeParam, clang::VarDecl>   ? variableId("::Target")
-                                                                    : enumId("::Target");
+                                                                    : enumId("Target");
         expectQuery(DeclDb::queryDeclIdentity(decls[2]), id);
         if constexpr (!std::is_base_of_v<clang::TagDecl, TypeParam>) {
             expectQuery(DeclDb::queryDeclIdentity(decls[0]), id);

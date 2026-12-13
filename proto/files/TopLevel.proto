@@ -383,11 +383,20 @@ message ReflectionCache {
 
 // contains a list of mangled names and their corresponding identity hashes.
 // any functions in this list are nonvirtual and not reflected, meaning they need
-// an AOB scan to locate them in the binary
+// an AOB scan to locate them in the binary. destructors are not tracked; they're either virtual
+// and accounted for in the vtable layout, or not virtual, but not used in code gen.
 message MangledNames {
   message MangledName {
+    // The demangled name of the function, if available, or the unmangled name if it shouldn't be mangled (like extern "C")
+    // If this is a constructor, this is C1 (complete object constructor) for a clang parse,
+    // or just the constructor mangled name for a msvc parse.
     string mangled_name = 1;
     Hash decl_id = 2;
+
+    // For constructors in clang, these are C2 (base object constructor)/C3 (complete object allocating constructor)
+    // May or may not be present.
+    optional string mangled_C2 = 3;
+    optional string mangled_C3 = 4;
   }
 
   repeated MangledName mangled_names = 1;

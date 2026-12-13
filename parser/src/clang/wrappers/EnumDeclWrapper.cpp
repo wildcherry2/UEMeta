@@ -2,6 +2,7 @@
 
 #include "UEMeta/clang/Exception.hpp"
 #include "UEMeta/clang/DeclUtility.hpp"
+#include "UEMeta/clang/wrappers/RecordDeclWrapper.hpp"
 #include "UEMeta/utility/Serializer.hpp"
 #include "boost/hash2/hash_append.hpp"
 #include "boost/hash2/xxh3.hpp"
@@ -21,7 +22,7 @@ UEMeta::EnumDeclWrapper::IntermediateRepresentation UEMeta::EnumDeclWrapper::toI
         const auto out_msg = google::protobuf::Arena::Create<ParserTypes::TLEnumDeclaration>(arena.get());
         {
             const std::string fqn     = computeFQN();
-            const Hash        decl_id = computeDeclId(fqn);
+            const Hash        decl_id = computeDeclId();
             putMetadata(out_msg->mutable_metadata(), true, fqn, decl_id);
             DeclDb::addDeclIdentity(decl, decl_id);
             ReflectionDb::registerReflectable(decl, decl_id);
@@ -53,6 +54,9 @@ UEMeta::EnumDeclWrapper::IntermediateRepresentation UEMeta::EnumDeclWrapper::toI
         llvm::raw_string_ostream os{context_fqn};
         putContextFQN(os, decl, /*flatten_anonymous_namespace=*/true);
     }
+    std::string hash_context;
+    llvm::raw_string_ostream hash_os{hash_context};
+    template_hash.printContext(hash_os, decl);
 
     const std::string type_name =
         clang::TypeName::getFullyQualifiedName(underlying.getCanonicalType(), getASTContext(), getASTContext().getPrintingPolicy(), true);
@@ -60,9 +64,11 @@ UEMeta::EnumDeclWrapper::IntermediateRepresentation UEMeta::EnumDeclWrapper::toI
     std::vector<ParserTypes::TLGlobalVariableDeclaration*> variables;
     for (const auto* enumerator : decl->enumerators()) {
         auto*                  p_variable = google::protobuf::Arena::Create<ParserTypes::TLGlobalVariableDeclaration>(arena.get());
-        const std::string      fqn        = context_fqn + enumerator->getNameAsString();
+        const std::string      name       = enumerator->getNameAsString();
+        const std::string      fqn        = context_fqn + name;
         boost::hash2::xxh3_128 hasher;
-        hasher.update(fqn.data(), fqn.size());
+        hasher.update(hash_context.data(), hash_context.size());
+        hasher.update(name.data(), name.size());
         putMetadata(p_variable->mutable_metadata(), true, fqn, Hash{hasher});
 
         p_variable->set_is_anon_enum_value(true);
@@ -140,13 +146,13 @@ void UEMeta::EnumDeclWrapper::serializeAsFields(ParserTypes::AccessSpecifier acc
     }
 }
 
-// enums don't have params or templates, so we just hash the fqn; exclude the underlying type since that's version
-// sensitive
-UEMeta::Hash UEMeta::EnumDeclWrapper::computeDeclId(std::string_view fqn) const {
+// The enum's name and owner identify it across versions of its underlying type.
+UEMeta::Hash UEMeta::EnumDeclWrapper::computeDeclId() const {
     boost::hash2::xxh3_128 hasher;
-    const std::string hash_fqn = template_hash.hasTemplateParameters() ? template_hash.getTypeHash(getASTContext().getCanonicalTagType(decl))
-                                                                      : std::string(fqn);
+    const std::string hash_fqn = template_hash.getTypeHash(getASTContext().getCanonicalTagType(decl));
     boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, hash_fqn);
+    if (computeHasIdentity())
+        RecordDeclWrapper::appendOwnerIdentity(hasher, decl, arena);
     return Hash{hasher};
 }
 

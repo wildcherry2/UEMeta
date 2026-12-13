@@ -15,6 +15,6 @@ namespace UEMeta {
     private:
         [[nodiscard]] std::string computeFQN() const;
         // Decl ID calculation: if templated, type and template details are hashed in with FQN, otherwise it's just the FQN hash
-        [[nodiscard]] Hash computeDeclIdWithTemplateDetailsAndType(std::string_view fqn, ParserTypes::TLGlobalVariableDeclaration* p_msg) const;
+        [[nodiscard]] Hash computeDeclIdWithTemplateDetailsAndType(ParserTypes::TLGlobalVariableDeclaration* p_msg) const;
     };
 } // namespace UEMeta

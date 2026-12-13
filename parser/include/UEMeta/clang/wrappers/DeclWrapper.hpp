@@ -183,7 +183,16 @@ namespace UEMeta {
                             putDefaultType(template_param->getDefaultArgument().getArgument(), p_param->mutable_default_type());
                         }
                         const auto* nested_params = template_param->getTemplateParameters();
-                        template_hash.withParameterScope(nested_params, [&] { self(nested_params, p_param); });
+                        template_hash.withParameterScope(nested_params, [&] {
+                            self(nested_params, p_param);
+                            if (const auto* requirement = nested_params->getRequiresClause()) {
+                                std::string signature = " requires (";
+                                llvm::raw_string_ostream os{signature};
+                                template_hash.printExpression(os, requirement);
+                                os << ')';
+                                append_hash(signature);
+                            }
+                        });
                     }
                 }
                 append_hash(std::string_view{">"});
@@ -280,7 +289,8 @@ namespace UEMeta {
                     }
                     else if (is_template) {
                         p_param->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_TEMPLATE);
-                        putTemplateRef(argument, p_param->mutable_type(), &hasher);
+                        putTemplateRef(argument, p_param->mutable_type());
+                        append_hash(print_argument(pattern, true));
                     }
                     else {
                         p_param->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_CONCRETE_VALUE);
@@ -425,8 +435,7 @@ namespace UEMeta {
 
         template <typename Ref>
             requires (std::same_as<Ref, ParserTypes::TypeRef> || std::same_as<Ref, ParserTypes::VersionedTypeRef>)
-        void putTemplateRef(const clang::TemplateArgument& argument, Ref* p_ref,
-                            boost::hash2::xxh3_128*         hasher = nullptr) const {
+        void putTemplateRef(const clang::TemplateArgument& argument, Ref* p_ref) const {
             if (argument.getKind() != clang::TemplateArgument::Template && argument.getKind() != clang::TemplateArgument::TemplateExpansion) {
                 throw DeclException(decl, "Template argument is not a template name!");
             }
@@ -445,8 +454,6 @@ namespace UEMeta {
                 template_name.print(os, getPrintingPolicyForDependence(argument.isInstantiationDependent()));
             }
 
-            if (hasher)
-                hasher->update(fqn.data(), fqn.size());
             const DeclDb::QueryResult result = argument.isDependent()
                                                    ? DeclDb::QueryResult{true}
                                                    : DeclDb::queryDeclIdentity(template_decl ? template_decl->getTemplatedDecl() : nullptr);
@@ -477,7 +484,7 @@ namespace UEMeta {
             std::string fqn = is_dependent ? type.getAsString(policy)
                                           : clang::TypeName::getFullyQualifiedName(type, getASTContext(), policy, true);
             if (hasher) {
-                const std::string fragment = is_dependent ? template_hash.getTypeHash(type) : fqn;
+                const std::string fragment = template_hash.getTypeHash(type);
                 hasher->update(fragment.data(), fragment.size());
             }
             // DeclDb resolves generated instantiations to the source template/specialization declaration.

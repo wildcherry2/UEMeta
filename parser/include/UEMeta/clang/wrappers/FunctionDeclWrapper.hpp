@@ -25,7 +25,7 @@ namespace UEMeta {
         [[nodiscard]] ParserTypes::TLFreeFunctionDeclaration* toIntermediateRepresentation() const {
             const auto        out_msg = google::protobuf::Arena::Create<ParserTypes::TLFreeFunctionDeclaration>(Super::arena.get());
             const std::string fqn     = computeFQN();
-            const Hash        decl_id = computeDeclIdWithTemplateDetails(fqn, out_msg->mutable_common());
+            const Hash        decl_id = computeDeclIdWithTemplateDetails(out_msg->mutable_common());
             Super::putMetadata(out_msg->mutable_metadata(), true, fqn, decl_id);
             if (!llvm::isa<clang::CXXMethodDecl>(Super::decl)) {
                 DeclDb::addDeclIdentity(Super::decl, decl_id);
@@ -143,15 +143,18 @@ namespace UEMeta {
             }
             else {
                 // A constructor or destructor name can include its dependent class specialization.
-                Super::decl->printName(os, Super::getPrintingPolicyForDependence(Super::decl->isDependentContext()));
+                auto policy = Super::getPrintingPolicyForDependence(Super::decl->isDependentContext());
+                if (for_hash)
+                    policy.SuppressUnwrittenScope = true;
+                Super::decl->printName(os, policy);
             }
 
             return out;
         }
 
-        [[nodiscard]] Hash computeDeclIdWithTemplateDetails(std::string_view fqn, ParserTypes::FunctionCommon* p_msg) const {
+        [[nodiscard]] Hash computeDeclIdWithTemplateDetails(ParserTypes::FunctionCommon* p_msg) const {
             boost::hash2::xxh3_128 hasher;
-            const std::string hash_fqn = Super::template_hash.hasTemplateParameters() ? computeFQN(true) : std::string(fqn);
+            const std::string hash_fqn = computeFQN(true);
             boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, hash_fqn);
 
             hasher.update("(", 1);
@@ -228,7 +231,7 @@ namespace UEMeta {
                         primary = definition;
                     const FunctionDeclWrapper wrapper(llvm::cast<T>(primary), Super::arena, Super::getTemplateContext());
                     ParserTypes::FunctionCommon scratch;
-                    primary_hash = wrapper.computeDeclIdWithTemplateDetails(wrapper.computeFQN(), &scratch);
+                    primary_hash = wrapper.computeDeclIdWithTemplateDetails(&scratch);
                 }
                 hasher.update(" primary ", 9);
                 boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, primary_hash.a);

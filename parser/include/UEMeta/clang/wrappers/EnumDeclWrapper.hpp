@@ -22,7 +22,7 @@ namespace UEMeta {
         void serializeAsFields(ParserTypes::AccessSpecifier access, ParserTypes::TLRecordDeclaration* dest) const;
 
     private:
-        [[nodiscard]] Hash        computeDeclId(std::string_view fqn) const;
+        [[nodiscard]] Hash        computeDeclId() const;
         [[nodiscard]] bool        computeHasIdentity() const;
         [[nodiscard]] std::string computeFQN() const;
     };

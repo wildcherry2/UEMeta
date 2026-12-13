@@ -1,6 +1,7 @@
 #pragma once
 
 #include <gtest/gtest.h>
+#include <optional>
 #include <string>
 #include <string_view>
 #include "TopLevel.pb.h"
@@ -89,9 +90,14 @@ namespace UEMeta::Testing {
         return Hash{hasher};
     }
 
-    inline Hash enumId(std::string_view name) {
+    inline Hash enumId(std::string_view name, std::optional<Hash> owner = std::nullopt) {
         boost::hash2::xxh3_128 hasher;
         boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, name);
+        if (owner) {
+            hasher.update(" owner ", 7);
+            boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, owner->a);
+            boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, owner->b);
+        }
         return Hash{hasher};
     }
 

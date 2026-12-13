@@ -49,12 +49,15 @@ namespace UEMeta {
         static void                              toFile(IntermediateRepresentation&& ir, const std::shared_ptr<google::protobuf::Arena>& arena);
         static void toString(const IntermediateRepresentation& ir, std::string& out);
     private:
+        friend class EnumDeclWrapper;
+
         // A union field needs global-variable metadata without becoming a VarDecl identity.
         class GlobalUnionFieldWrapper;
 
         [[nodiscard]] std::string computeFQN() const;
-        [[nodiscard]] Hash        computeDeclIdWithTemplateDetails(std::string_view fqn, ParserTypes::TLRecordDeclaration* p_msg) const;
-        [[nodiscard]] std::optional<Hash> getOwnerIdentity() const;
+        [[nodiscard]] Hash        computeDeclIdWithTemplateDetails(ParserTypes::TLRecordDeclaration* p_msg) const;
+        static void appendOwnerIdentity(boost::hash2::xxh3_128& hasher, const clang::Decl* child,
+                                        const std::shared_ptr<google::protobuf::Arena>& arena);
         [[nodiscard]] const clang::ASTRecordLayout* getLayout(const clang::RecordDecl* record) const;
         [[nodiscard]] ParserTypes::AccessSpecifier  getAccess(clang::AccessSpecifier access, const clang::RecordDecl* record) const;
 

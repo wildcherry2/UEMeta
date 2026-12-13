@@ -90,8 +90,12 @@ public:
         llvm::raw_string_ostream os{fqn};
         putContextFQN(os, owner.decl);
         decl->printName(os, decl->getASTContext().getPrintingPolicy());
+        std::string hash_fqn;
+        llvm::raw_string_ostream hash_os{hash_fqn};
+        template_hash.printContext(hash_os, owner.decl);
+        decl->printName(hash_os, decl->getASTContext().getPrintingPolicy());
         boost::hash2::xxh3_128 hasher;
-        hasher.update(fqn.data(), fqn.size());
+        hasher.update(hash_fqn.data(), hash_fqn.size());
         putMetadata(p_msg->mutable_metadata(), true, fqn, Hash{hasher});
 
         // These values have static storage but are not constexpr merely because their type is const.
@@ -137,7 +141,7 @@ UEMeta::RecordDeclWrapper::IntermediateRepresentation UEMeta::RecordDeclWrapper:
     const bool has_identity = decl->hasNameForLinkage();
     if (has_identity) {
         const std::string fqn      = computeFQN();
-        const Hash        identity = computeDeclIdWithTemplateDetails(fqn, p_msg);
+        const Hash        identity = computeDeclIdWithTemplateDetails(p_msg);
         putMetadata(p_msg->mutable_metadata(), true, fqn, identity);
         DeclDb::addDeclIdentity(const_cast<clang::RecordDecl*>(decl), identity);
     }
@@ -213,37 +217,39 @@ UEMeta::RecordDeclWrapper::RecordDeclWrapper(const clang::RecordDecl* decl, cons
     DeclWrapper(decl, arena, decl && enclosing.getSpellings().empty() ? enclosingRecordTemplateContext(decl->getDeclContext())
                                                                      : std::move(enclosing)) {}
 
-std::optional<UEMeta::Hash> UEMeta::RecordDeclWrapper::getOwnerIdentity() const {
-    auto* context = decl->getDeclContext();
+void UEMeta::RecordDeclWrapper::appendOwnerIdentity(boost::hash2::xxh3_128& hasher, const clang::Decl* child,
+                                                   const std::shared_ptr<google::protobuf::Arena>& arena) {
+    auto* context = child->getDeclContext();
     while (const auto* owner = llvm::dyn_cast<clang::RecordDecl>(context->getNonTransparentContext())) {
         context = owner->getDeclContext();
         if (!owner->hasNameForLinkage())
             continue;
         const auto registered = DeclDb::queryDeclIdentity(owner);
-        if (const auto* identity = std::get_if<Hash>(&registered))
-            return *identity;
-
-        // Compute the owner's identity from the AST when a nested definition is parsed independently.
-        if (const auto* definition = owner->getDefinition())
-            owner = definition;
-        const RecordDeclWrapper wrapper(owner, arena);
-        ParserTypes::TLRecordDeclaration scratch;
-        return wrapper.computeDeclIdWithTemplateDetails(wrapper.computeFQN(), &scratch);
+        Hash owner_id;
+        if (const auto* identity = std::get_if<Hash>(&registered)) {
+            owner_id = *identity;
+        }
+        else {
+            // Compute the owner's identity from the AST when a nested definition is parsed independently.
+            if (const auto* definition = owner->getDefinition())
+                owner = definition;
+            const RecordDeclWrapper wrapper(owner, arena);
+            ParserTypes::TLRecordDeclaration scratch;
+            owner_id = wrapper.computeDeclIdWithTemplateDetails(&scratch);
+        }
+        hasher.update(" owner ", 7);
+        boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, owner_id.a);
+        boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, owner_id.b);
+        return;
     }
-    return std::nullopt;
 }
 
-UEMeta::Hash UEMeta::RecordDeclWrapper::computeDeclIdWithTemplateDetails(std::string_view fqn, ParserTypes::TLRecordDeclaration* p_msg) const {
+UEMeta::Hash UEMeta::RecordDeclWrapper::computeDeclIdWithTemplateDetails(ParserTypes::TLRecordDeclaration* p_msg) const {
     // Record identity combines the FQN with the same template fragments used by the other wrappers.
     boost::hash2::xxh3_128 hasher;
-    const std::string hash_fqn = template_hash.hasTemplateParameters() ? template_hash.getTypeHash(getASTContext().getCanonicalTagType(decl))
-                                                                      : std::string(fqn);
+    const std::string hash_fqn = template_hash.getTypeHash(getASTContext().getCanonicalTagType(decl));
     boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, hash_fqn);
-    if (const auto owner = getOwnerIdentity()) {
-        hasher.update(" owner ", 7);
-        boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, owner->a);
-        boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, owner->b);
-    }
+    appendOwnerIdentity(hasher, decl, arena);
     const auto* cxx = llvm::dyn_cast<clang::CXXRecordDecl>(decl);
     if (!cxx)
         return Hash{hasher};

@@ -15,7 +15,7 @@ ParserTypes::MemberFunction* UEMeta::MethodDeclWrapper::serialize(bool has_known
     // Allocate the method beside its owning record and populate shared function details.
     auto* p_msg = google::protobuf::Arena::Create<ParserTypes::MemberFunction>(arena.get());
     p_msg->set_name(computeName());
-    const Hash func_id = computeDeclIdWithTemplateDetails(computeFQN(), p_msg->mutable_common());
+    const Hash func_id = computeDeclIdWithTemplateDetails(p_msg->mutable_common());
     func_id.putProtoHash(p_msg->mutable_func_id());
     putFunctionCommon(p_msg->mutable_common());
 

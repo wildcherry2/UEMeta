@@ -165,7 +165,7 @@ namespace {
         auto traits = methodCommon(ParserTypes::FUNCTION_KIND_MEMBER_CONVERSION, "::A::Alias");
         *traits.mutable_return_type()->mutable_is_builtin_or_template() = boolean(false);
         *traits.mutable_is_explicit() = boolean(false);
-        const auto expected           = expectedMethod("operator ::A::Result", functionId("::B::Source::operator ::A::Result", "() const"), traits,
+        const auto expected           = expectedMethod("operator ::A::Result", functionId("::B::Source::operator A::Result", "() const"), traits,
                                                        ParserTypes::ACCESS_SPECIFIER_PUBLIC, true);
         expectProto(*serialize(functions[0]), expected);
     }

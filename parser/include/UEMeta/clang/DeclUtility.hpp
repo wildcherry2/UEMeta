@@ -18,12 +18,14 @@
 #include "clang/Basic/Specifiers.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace clang {
     class ConceptReference;
+    class RequiresExpr;
     class TemplateArgument;
     class TemplateParameterList;
 }
@@ -118,10 +120,12 @@ namespace UEMeta {
         void printQualifier(llvm::raw_ostream& os, clang::NestedNameSpecifier qualifier) const;
         void printTemplateName(llvm::raw_ostream& os, clang::TemplateName name) const;
         void printArguments(llvm::raw_ostream& os, llvm::ArrayRef<clang::TemplateArgument> args) const;
-        void printType(llvm::raw_ostream& os, clang::QualType type, bool nested = false) const;
+        void printRequiresExpression(llvm::raw_ostream& os, const clang::RequiresExpr& expression) const;
+        void printType(llvm::raw_ostream& os, clang::QualType type) const;
 
         const clang::Decl* decl;
         mutable TemplateContext template_context;
+        mutable llvm::SmallVector<const clang::ParmVarDecl*, 4> requires_parameters;
     };
 
     struct Hash {

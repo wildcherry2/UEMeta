@@ -12,7 +12,7 @@ ParserTypes::TLGlobalVariableDeclaration* UEMeta::VarDeclWrapper::toIntermediate
     const std::string fqn     = computeFQN();
 
     // takes care of DeclarationMetadata, TemplateDetails, and type_ref
-    const Hash decl_id = computeDeclIdWithTemplateDetailsAndType(fqn, out_msg);
+    const Hash decl_id = computeDeclIdWithTemplateDetailsAndType(out_msg);
     putMetadata(out_msg->mutable_metadata(), true, fqn, decl_id);
     if (!decl->isCXXClassMember()) {
         DeclDb::addDeclIdentity(decl, decl_id);
@@ -56,16 +56,12 @@ std::string UEMeta::VarDeclWrapper::computeFQN() const {
     return out;
 }
 
-UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(std::string_view                          fqn,
-                                                                             ParserTypes::TLGlobalVariableDeclaration* p_msg) const {
+UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(ParserTypes::TLGlobalVariableDeclaration* p_msg) const {
     boost::hash2::xxh3_128 hasher;
-    std::string hash_fqn(fqn);
-    if (template_hash.hasTemplateParameters() && !decl->getDeclContext()->isFileContext()) {
-        hash_fqn.clear();
-        llvm::raw_string_ostream os{hash_fqn};
-        template_hash.printContext(os, decl);
-        decl->printName(os);
-    }
+    std::string hash_fqn;
+    llvm::raw_string_ostream os{hash_fqn};
+    template_hash.printContext(os, decl);
+    decl->printName(os);
     hasher.update(hash_fqn.data(), hash_fqn.size());
 
     const clang::VarTemplateDecl* described_template     = decl->getDescribedVarTemplate();
