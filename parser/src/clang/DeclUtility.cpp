@@ -299,14 +299,8 @@ void UEMeta::TemplateHashPrinter::printType(llvm::raw_ostream& os, clang::QualTy
         os << (llvm::isa<clang::LValueReferenceType>(ref) ? " &" : " &&");
         return;
     }
-    if (!quals.empty())
-        os << quals << ' ';
-    if (const auto* param = unqualified->getAs<clang::TemplateTypeParmType>()) {
-        if (!printTemplateParameter(os, param->getDecl(), param->getDepth(), param->getIndex()))
-            os << unqualified.getAsString(policy);
-    }
-    else if (const auto* array = context.getAsArrayType(unqualified)) {
-        // Reach the element first, then print dimensions from outermost to innermost.
+    if (const auto* array = context.getAsArrayType(type)) {
+        // Clang applies array qualifiers to the element type, where the printer can place them correctly.
         auto element = array->getElementType();
         while (const auto* inner = context.getAsArrayType(element))
             element = inner->getElementType();
@@ -325,6 +319,13 @@ void UEMeta::TemplateHashPrinter::printType(llvm::raw_ostream& os, clang::QualTy
             }
             os << ']';
         }
+        return;
+    }
+    if (!quals.empty())
+        os << quals << ' ';
+    if (const auto* param = unqualified->getAs<clang::TemplateTypeParmType>()) {
+        if (!printTemplateParameter(os, param->getDecl(), param->getDepth(), param->getIndex()))
+            os << unqualified.getAsString(policy);
     }
     else if (const auto* tag = unqualified->getAsTagDecl()) {
         printContext(os, tag);

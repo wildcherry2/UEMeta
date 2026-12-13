@@ -427,9 +427,9 @@ namespace {
                     fully_qualified_policy ? "Scope::Box<Left::Value>" : "::Scope::Box< ::Left::Value>",
                     fully_qualified_policy ? "Scope::Box<Right::Value>" : "::Scope::Box< ::Right::Value>"};
                 const std::vector<std::string> signatures{
-                    "", "", "<typename>", "<typename,int><@0[@1]>", "<typename,int><const @0[@1]>",
+                    "", "", "<typename><>", "<typename,int><@0[@1]>", "<typename,int><const @0[@1]>",
                     "<typename,int,int><@0[@1][@2]>", "<int><::Left::Value[@0]>", "<int><::Right::Value[@0]>",
-                    "<::Left::Value>", "<::Right::Value>"};
+                    "<><::Left::Value>", "<><::Right::Value>"};
                 auto hash_names = names;
                 hash_names[2] = "::Scope::Box<@0>";
                 hash_names[3] = "::Scope::Box<@0[@1]>";
@@ -954,8 +954,8 @@ namespace {
         const auto records = parse("struct Known {}; template<class T, class... Bases> struct Derived : Known, T, Bases... {};");
         ASSERT_EQ(records.size(), 2u);
         // Known deliberately is not serialized: references must not invent identities.
-        auto expected = record("::Derived<T, Bases...>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typename,typename...>");
-        recordId("::Derived<@0, @1...>", "<typename,typename...>").putProtoHash(expected.mutable_metadata()->mutable_decl_id());
+        auto expected = record("::Derived<T, Bases...>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typename,typename...><>");
+        recordId("::Derived<@0, @1...>", "<typename,typename...><>").putProtoHash(expected.mutable_metadata()->mutable_decl_id());
         *expected.mutable_template_details()->add_parameters() = typeParameter("T");
         *expected.mutable_template_details()->add_parameters() = typeParameter("Bases", true);
         auto known                                             = builtin("::Known");
@@ -972,7 +972,7 @@ namespace {
         ASSERT_NE(serialize(records[0]), nullptr);
         auto expected = record("::Derived", 1, ParserTypes::RECORD_KIND_STRUCT, 16, 8);
         *expected.add_bases() =
-            base(reference("::Base<double>", recordId("::Base<@0>", "<typename>")), ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, 0);
+            base(reference("::Base<double>", recordId("::Base<@0>", "<typename><>")), ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, 0);
         *expected.add_fields() = field("tail", "char", 8, 64);
         expectProto(*serialize(records[1]), expected);
     }
@@ -1008,8 +1008,8 @@ namespace {
             enum { Count = N + 1 };
         };)cpp");
         ASSERT_EQ(records.size(), 3u);
-        auto expected = record("::Dependent<T, N>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typename,int>");
-        recordId("::Dependent<@0, @1>", "<typename,int>").putProtoHash(expected.mutable_metadata()->mutable_decl_id());
+        auto expected = record("::Dependent<T, N>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typename,int><>");
+        recordId("::Dependent<@0, @1>", "<typename,int><>").putProtoHash(expected.mutable_metadata()->mutable_decl_id());
         *expected.mutable_template_details() = proto<ParserTypes::TemplateDetails>(R"pb(
             parameters { kind: TEMPLATE_PARAMETER_KIND_CLASS type { type_name { versions { source_versions: "test-version" value: "T" } } is_builtin_or_template: true } }
             parameters { kind: TEMPLATE_PARAMETER_KIND_NON_TYPE name { versions { source_versions: "test-version" value: "N" } } type { type_name { versions { source_versions: "test-version" value: "int" } } is_builtin_or_template: true } }
@@ -1050,8 +1050,8 @@ namespace {
         const auto written = written_args->arguments().front().getTypeSourceInfo()->getType();
         EXPECT_EQ(written->getPointeeType()->castAs<clang::TemplateTypeParmType>()->getDecl(), partial_decl->getTemplateParameters()->getParam(0));
 
-        const auto primary_id = recordId("::Box<@0>", "<typename>");
-        auto       primary    = record("::Box<T>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typename>");
+        const auto primary_id = recordId("::Box<@0>", "<typename><>");
+        auto       primary    = record("::Box<T>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt, "<typename><>");
         primary_id.putProtoHash(primary.mutable_metadata()->mutable_decl_id());
         *primary.mutable_template_details()->add_parameters() = typeParameter("T");
         expectProto(*serialize(records[0]), primary);
@@ -1065,7 +1065,7 @@ namespace {
         parameter->set_kind(ParserTypes::TEMPLATE_PARAMETER_KIND_SPEC_GENERIC);
         *parameter->mutable_type() = builtin("type-parameter-0-0 *");
         expectProto(*serialize(records[1]), partial);
-        auto specialized = record("::Box<int>", 2, ParserTypes::RECORD_KIND_STRUCT, 1, 1, "<int>");
+        auto specialized = record("::Box<int>", 2, ParserTypes::RECORD_KIND_STRUCT, 1, 1, "<><int>");
         details          = specialized.mutable_template_details();
         details->set_specialization_kind(ParserTypes::TEMPLATE_SPECIALIZATION_EXPLICIT);
         *details->mutable_primary_template_decl_id() = reference("Box", primary_id);
@@ -1078,7 +1078,7 @@ namespace {
     TEST_F(RecordDeclWrapperTest, SpecializationOfAnUndefinedPrimaryDoesNotInventItsIdentity) {
         const auto records = parse("template<class T> struct Box; template<> struct Box<int> {};");
         ASSERT_EQ(records.size(), 2u);
-        auto  expected = record("::Box<int>", 0, ParserTypes::RECORD_KIND_STRUCT, 1, 1, "<int>");
+        auto  expected = record("::Box<int>", 0, ParserTypes::RECORD_KIND_STRUCT, 1, 1, "<><int>");
         auto* details  = expected.mutable_template_details();
         details->set_specialization_kind(ParserTypes::TEMPLATE_SPECIALIZATION_EXPLICIT);
         auto* argument = details->add_specialized_parameters();
@@ -1101,7 +1101,7 @@ namespace {
         ASSERT_NE(primary, nullptr);
         ASSERT_NE(serialize(records[0]), nullptr);
         ASSERT_NE(serialize(records[1]), nullptr);
-        const auto primary_id = recordId("::Box<@0>", "<typename>");
+        const auto primary_id = recordId("::Box<@0>", "<typename><>");
         const auto partial_id = recordId("::Box<@0 *>", "<typename><@0 *>");
         unsigned   count      = 0;
         for (auto* specialization : primary->specializations()) {
@@ -1114,7 +1114,7 @@ namespace {
             const std::string type = from_partial ? "int *" : implicit ? "double" : declaration_only ? "long" : "int";
             SCOPED_TRACE(type);
             const int64_t size     = from_partial || type == "double" ? 8 : 4;
-            auto          expected = record("::Box<" + type + ">", 2 + count, ParserTypes::RECORD_KIND_STRUCT, size, size, "<" + type + ">");
+            auto          expected = record("::Box<" + type + ">", 2 + count, ParserTypes::RECORD_KIND_STRUCT, size, size, "<><" + type + ">");
             *expected.add_fields() = field("value", type, size * 8, 0);
             auto* details          = expected.mutable_template_details();
             details->set_specialization_kind(implicit           ? ParserTypes::TEMPLATE_SPECIALIZATION_IMPLICIT
@@ -1137,7 +1137,7 @@ namespace {
     TEST_F(RecordDeclWrapperTest, NumericTemplateArgumentsAndDefaultsAreCorrectAndAffectIdentity) {
         const auto records = parse("template<int N = 2> struct Count {}; template<> struct Count<3> {}; template<> struct Count<4> {};");
         ASSERT_EQ(records.size(), 3u);
-        const auto primary_id                = recordId("::Count<@0>", "<int>");
+        const auto primary_id                = recordId("::Count<@0>", "<int><>");
         auto expected                        = record("::Count<N>", 0, ParserTypes::RECORD_KIND_STRUCT, std::nullopt, std::nullopt);
         primary_id.putProtoHash(expected.mutable_metadata()->mutable_decl_id());
         *expected.mutable_template_details() = proto<ParserTypes::TemplateDetails>(R"pb(
@@ -1151,7 +1151,7 @@ namespace {
         expectProto(*serialize(records[0]), expected);
         for (size_t i = 1; i < records.size(); ++i) {
             const auto value = std::to_string(i + 2);
-            expected         = record("::Count<" + value + ">", i, ParserTypes::RECORD_KIND_STRUCT, 1, 1, "<" + value + ">");
+            expected         = record("::Count<" + value + ">", i, ParserTypes::RECORD_KIND_STRUCT, 1, 1, "<><" + value + ">");
             auto* details    = expected.mutable_template_details();
             details->set_specialization_kind(ParserTypes::TEMPLATE_SPECIALIZATION_EXPLICIT);
             *details->mutable_primary_template_decl_id() = reference("Count", primary_id);
@@ -1160,6 +1160,13 @@ namespace {
             *argument->mutable_value() = versioned<ParserTypes::VersionedString>(value);
             expectProto(*serialize(records[i]), expected);
         }
+    }
+
+    TEST_F(RecordDeclWrapperTest, ExplicitSpecializationHashesEmptyParameterAndArgumentLists) {
+        const auto records = parse("template<class... T> struct Box {}; template<> struct Box<> {};");
+        ASSERT_EQ(records.size(), 2u);
+        ASSERT_NE(serialize(records[0]), nullptr);
+        expectId(serialize(records[1])->metadata().decl_id(), recordId("::Box<>", "<><>"));
     }
 
     TEST_F(RecordDeclWrapperTest, MethodsKeepOwnershipAndVirtualLayoutWhileImplicitNonVirtualMethodsAreOmitted) {
@@ -1286,7 +1293,7 @@ namespace {
         ASSERT_EQ(actual->methods_size(), 1);
         const auto& method = actual->methods(0);
         EXPECT_EQ(method.name(), "method");
-        expectId(method.func_id(), recordId("::Owner::method", "(@0)<typename> -> void"));
+        expectId(method.func_id(), recordId("::Owner::method", "(@0)<typename><> -> void"));
         ASSERT_EQ(method.common().parameters_size(), 1);
         expectVersioned(method.common().parameters(0).name(), "input");
         expectProto(method.common().parameters(0).type_ref(), builtin("T"));
@@ -1295,7 +1302,7 @@ namespace {
         expectProto(method.common().template_details(), details);
         EXPECT_EQ(method.GetArena(), arena.get());
         auto expected = record("::Owner", 0, ParserTypes::RECORD_KIND_STRUCT, 1, 1);
-        nestedHash(expected, recordId("::Owner::Nested<@0>", "<typename>", recordId("::Owner")));
+        nestedHash(expected, recordId("::Owner::Nested<@0>", "<typename><>", recordId("::Owner")));
         expectProto(actual->nested_hashes(), expected.nested_hashes());
         EXPECT_EQ(actual->bases_size(), 0);
         EXPECT_FALSE(actual->has_template_details());

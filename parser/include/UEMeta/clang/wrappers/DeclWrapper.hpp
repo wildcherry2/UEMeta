@@ -7,6 +7,7 @@
 #include "TopLevel.pb.h"
 #include "UEMeta/clang/Exception.hpp"
 #include "UEMeta/clang/DeclUtility.hpp"
+#include "boost/hash2/hash_append.hpp"
 #include "clang/AST/ASTConcept.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
@@ -15,6 +16,7 @@
 #include "clang/AST/QualTypeNames.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/SourceManager.h"
+#include "llvm/ADT/STLExtras.h"
 
 namespace UEMeta {
     template <WrapableDecl T>
@@ -113,9 +115,7 @@ namespace UEMeta {
 
             // recursively parses template params through any nested params
             const auto put_params = [&append_hash, &put_generic_type_ref, &put_constraint, &hasher, this](
-                                        this auto self, const clang::TemplateParameterList* params, auto* p_details_or_param) {
-                if (params->empty())
-                    return;
+                                        this auto self, const clang::TemplateParameterList* params, auto* p_details_or_param) -> void {
                 append_hash(std::string_view{"<"});
 
                 bool first_parameter = true;
@@ -191,6 +191,9 @@ namespace UEMeta {
 
             if (declared_params) {
                 put_params(declared_params, p_msg);
+            }
+            else if (specialization_args) {
+                append_hash(std::string_view{"<>"});
             }
 
             if (specialization_args) {
@@ -288,11 +291,27 @@ namespace UEMeta {
                         append_hash(std::string_view{"..."});
                 };
 
+                const auto arguments = specialization_args->asArray();
                 append_hash(std::string_view{"<"});
-                for (const clang::TemplateArgument& argument : specialization_args->asArray()) {
+                for (const clang::TemplateArgument& argument : arguments) {
                     put_specialization_argument(argument);
                 }
                 append_hash(std::string_view{">"});
+
+                // For a function template with multiple packs, the flattened list needs the size of each pack.
+                const auto is_pack = [](const clang::TemplateArgument& argument) { return argument.getKind() == clang::TemplateArgument::Pack; };
+                const auto pack_count = llvm::count_if(arguments, is_pack);
+                if (pack_count > 1) {
+                    append_hash(std::string_view{" packs "});
+                    boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, static_cast<uint64_t>(pack_count));
+                    for (const auto& argument : arguments) {
+                        if (is_pack(argument))
+                            boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, static_cast<uint64_t>(argument.pack_size()));
+                    }
+                }
+            }
+            else if (declared_params) {
+                append_hash(std::string_view{"<>"});
             }
 
             const clang::Expr* head_requirement = declared_params ? declared_params->getRequiresClause() : nullptr;
