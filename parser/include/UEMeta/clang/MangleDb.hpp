@@ -4,10 +4,19 @@
 #include "UEMeta/clang/DeclUtility.hpp"
 
 namespace UEMeta {
+    /**
+     * @brief Stores mangled names of functions that can't be discovered indirectly (via vtable or reflection) or
+     * reproduced via codegen (functions in a dependent context).
+     * These functions will need AOBs to be found and used directly.
+     * @note It's harmless to try to register functions; if they don't meet the preconditions, it returns early.
+     */
     class MangleDb final {
     public:
+        /// Register a non-member function
         static void registerMangledName(const clang::FunctionDecl* fn, const Hash& decl_id);
+        /// Register a member function
         static void registerMangledName(const clang::CXXMethodDecl* fn, const Hash& decl_id, bool reflected);
+        /// Serialize registerd names and their hashes
         static void serializeMangledNames();
     private:
         MangleDb() = default;
