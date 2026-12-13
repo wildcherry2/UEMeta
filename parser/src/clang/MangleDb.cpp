@@ -6,17 +6,22 @@
 namespace UEMeta {
 
     void MangleDb::registerMangledName(const clang::FunctionDecl* const fn, const Hash& decl_id) {
-        if (fn->isDependentContext() || mangled_fns.contains(decl_id)) return;
+        if (Config::getConfig().getMode() != Config::Mode::Parser_CC // for now
+            || fn->isDependentContext()
+            || mangled_fns.contains(decl_id)) return;
         return mangleAndRegister(fn, decl_id);
     }
     void MangleDb::registerMangledName(const clang::CXXMethodDecl* const fn, const Hash& decl_id, const bool reflected) {
-        if (reflected || fn->isVirtual() || fn->isDependentContext() || mangled_fns.contains(decl_id) ) return;
+        if (Config::getConfig().getMode() != Config::Mode::Parser_CC // for now
+            || reflected
+            || fn->isVirtual()
+            || fn->isDependentContext()
+            || mangled_fns.contains(decl_id)) return;
         return mangleAndRegister(fn, decl_id);
     }
 
     void MangleDb::serializeMangledNames() {
-        const auto& cfg = Config::getConfig();
-        if (cfg.getMode() != Config::Mode::Parser_CC) return; // for now
+        if (const auto& cfg = Config::getConfig(); cfg.getMode() != Config::Mode::Parser_CC) return; // for now
         const auto arena = std::make_shared<google::protobuf::Arena>();
         auto* names = google::protobuf::Arena::Create<ParserTypes::MangledNames>(arena.get());
         for (const auto& [decl_id, mangled_name] : mangled_fns) {
