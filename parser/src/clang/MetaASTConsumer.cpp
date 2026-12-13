@@ -8,6 +8,7 @@
 
 #include "UEMeta/Cli.hpp"
 #include "UEMeta/clang/DeclDb.hpp"
+#include "UEMeta/clang/MangleDb.hpp"
 #include "UEMeta/clang/ReflectionDb.hpp"
 
 UEMeta::MetaASTConsumer::MetaASTConsumer(std::string tu_name) :
@@ -66,6 +67,7 @@ void UEMeta::MetaASTConsumer::HandleTranslationUnit(clang::ASTContext& context) 
         UEM_ERROR("(clang) AST traversal aborted.");
     }
     ReflectionDb::serializeReflectionCache();
+    MangleDb::serializeMangledNames();
     DeclDb::serializeForwardDeclarations();
     DeclDb::awaitPendingSerializations();
 }

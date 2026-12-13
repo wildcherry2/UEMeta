@@ -37,7 +37,7 @@ ParserTypes::MemberFunction* UEMeta::MethodDeclWrapper::serialize(bool has_known
         putVirtualDispatchInfo(p_msg);
     }
 
-    ReflectionDb::registerReflectable(decl, owner_id, func_id);
+    MangleDb::registerMangledName(decl, func_id, ReflectionDb::registerReflectable(decl, owner_id, func_id));
     return p_msg;
 }
 

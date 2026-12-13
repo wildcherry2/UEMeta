@@ -4,6 +4,7 @@
 #include "UEMeta/clang/DeclDb.hpp"
 #include "UEMeta/clang/DeclUtility.hpp"
 #include "UEMeta/utility/Serializer.hpp"
+#include "UEMeta/clang/MangleDb.hpp"
 #include "boost/hash2/hash_append.hpp"
 #include "boost/hash2/xxh3.hpp"
 #include "clang/AST/DeclCXX.h"
@@ -27,6 +28,7 @@ namespace UEMeta {
             Super::putMetadata(out_msg->mutable_metadata(), true, fqn, decl_id);
             if (!llvm::isa<clang::CXXMethodDecl>(Super::decl)) {
                 DeclDb::addDeclIdentity(Super::decl, decl_id);
+                MangleDb::registerMangledName(Super::decl, decl_id);
             }
             putFunctionCommon(out_msg->mutable_common());
             return out_msg;
@@ -35,11 +37,11 @@ namespace UEMeta {
         void toFile() const { return toFile(toIntermediateRepresentation(), Super::arena); }
 
         static void toFile(const ParserTypes::TLFreeFunctionDeclaration* ir, const std::shared_ptr<google::protobuf::Arena>& arena) {
-            UEMeta::Serializer::getSerializer().saveToFile(ir, arena);
+            Serializer::getSerializer().saveToFile(ir, arena);
         }
 
         static void toString(const IntermediateRepresentation& ir, std::string& out) {
-            UEMeta::Serializer::getSerializer().saveToString(ir, out);
+            Serializer::getSerializer().saveToString(ir, out);
         }
 
     protected:
