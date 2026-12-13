@@ -16,5 +16,5 @@ def get_parser_clang_args(version: str, *, compile_commands: Path | None = None)
 
     engine_version = parse_version(version)
     if sys.platform == "win32":
-        return windows.get_parser_clang_args(engine_version)
+        return windows.get_parser_clang_args(engine_version, compile_commands=compile_commands)
     return linux.get_parser_clang_args(engine_version, compile_commands=compile_commands)
