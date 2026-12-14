@@ -15,6 +15,7 @@
 
 namespace {
     using UEMeta::VarDeclWrapper;
+    using UEMeta::Testing::enumId;
     using UEMeta::Testing::expectBuiltinType;
     using UEMeta::Testing::expectId;
     using UEMeta::Testing::expectFalse;
@@ -427,6 +428,34 @@ namespace {
         expectVersioned(enumeration.enumerators(1).value(), "-1");
         EXPECT_FALSE(enumeration.enumerators(0).has_documentation());
         EXPECT_FALSE(enumeration.enumerators(1).has_documentation());
+    }
+
+    TEST_F(VarDeclWrapperTest, NestedAnonymousEnumHashesUseDistinctFieldPaths) {
+        const auto variables = parse(R"cpp(namespace N { namespace {
+            struct {
+                struct { enum { Left } kind; } left;
+                union { struct { enum { Right } kind; } right; };
+            } value, alias;
+        } })cpp");
+        ASSERT_EQ(variables.size(), 2u);
+        for (const auto* variable : variables) {
+            const auto* message = serialize(variable);
+            ASSERT_TRUE(message->type_ref().has_anon_record());
+            const auto& record = message->type_ref().anon_record();
+            EXPECT_FALSE(record.metadata().has_qualified_name());
+            ASSERT_EQ(record.fields_size(), 2);
+            for (const auto& field : record.fields()) {
+                ASSERT_TRUE(field.type_ref().has_anon_record());
+                const auto& child = field.type_ref().anon_record();
+                const auto path = "::N::value." + field.name();
+                EXPECT_FALSE(child.metadata().has_qualified_name());
+                ASSERT_EQ(child.fields_size(), 1);
+                ASSERT_TRUE(child.fields(0).type_ref().has_anon_enum());
+                const auto& metadata = child.fields(0).type_ref().anon_enum().metadata();
+                EXPECT_NE(metadata.qualified_name().find("(unnamed enum at"), std::string::npos);
+                expectId(metadata.decl_id(), enumId("decltype(" + path + ".kind)"));
+            }
+        }
     }
 
     TEST_F(VarDeclWrapperTest, PrimaryTemplatePreservesTypeAndOrderedParametersWithDefaults) {

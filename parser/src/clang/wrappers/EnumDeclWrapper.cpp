@@ -151,8 +151,7 @@ UEMeta::Hash UEMeta::EnumDeclWrapper::computeDeclId() const {
     boost::hash2::xxh3_128 hasher;
     const std::string hash_fqn = template_hash.getTypeHash(getASTContext().getCanonicalTagType(decl));
     boost::hash2::hash_append(hasher, boost::hash2::little_endian_flavor{}, hash_fqn);
-    if (computeHasIdentity())
-        RecordDeclWrapper::appendOwnerIdentity(hasher, decl, arena);
+    RecordDeclWrapper::appendOwnerIdentity(hasher, decl, arena);
     return Hash{hasher};
 }
 

@@ -307,6 +307,25 @@ namespace {
         EXPECT_NE(named, global);
     }
 
+    TEST_F(RecordDeclWrapperTest, AttachedEnumIdentityIncludesItsConstrainedOwner) {
+        const auto records = parse(R"cpp(
+            template<class T> struct Box {};
+            template<class T> requires (sizeof(T) == 1)
+            struct Box<T> { enum { First } value; };
+            template<class T> requires (sizeof(T) > 1)
+            struct Box<T> { enum { Second } value; };
+        )cpp");
+        ASSERT_EQ(records.size(), 3u);
+        const auto* first = serialize(records[1]);
+        const auto* second = serialize(records[2]);
+        ASSERT_EQ(first->fields_size(), 1);
+        ASSERT_EQ(second->fields_size(), 1);
+        const auto& a = first->fields(0).type_ref().anon_enum().metadata();
+        const auto& b = second->fields(0).type_ref().anon_enum().metadata();
+        expectId(a.decl_id(), enumId("decltype(::Box<@0>::value)", UEMeta::Hash{first->metadata().decl_id()}));
+        expectId(b.decl_id(), enumId("decltype(::Box<@0>::value)", UEMeta::Hash{second->metadata().decl_id()}));
+    }
+
     TEST_F(RecordDeclWrapperTest, TemplateTemplateParameterRequirementsContributeToIdentity) {
         const auto first = parse("template<template<class T> requires (sizeof(T) == 1) class V> struct Holder {};");
         const auto second = parse("template<template<class T> requires (sizeof(T) > 1) class V> struct Holder {};");
@@ -865,9 +884,8 @@ namespace {
             enumerators { name: "A" value { versions { source_versions: "test-version" value: "2" } } }
             enumerators { name: "B" value { versions { source_versions: "test-version" value: "3" } } }
         )pb");
-        // EnumDeclWrapper's current embedded representation includes Clang's source-qualified anonymous spelling.
-        const std::string name                                                               = "::Owner::(unnamed enum at wrapper_fixture.cpp:1:16)";
-        *embedded.mutable_metadata() = metadata(name, enumId(std::string_view{name}.substr(2)), 1);
+        const std::string_view name = "::Owner::(unnamed enum at wrapper_fixture.cpp:1:16)";
+        *embedded.mutable_metadata() = metadata(name, enumId("decltype(::Owner::value)", recordId("Owner")), 1);
         value.mutable_type_ref()->clear_type_ref();
         *value.mutable_type_ref()->mutable_anon_enum() = embedded;
         *expected.add_fields()                                                               = value;

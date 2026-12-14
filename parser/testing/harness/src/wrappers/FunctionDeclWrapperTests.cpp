@@ -73,6 +73,76 @@ namespace {
         EXPECT_NE(named, global);
     }
 
+    TEST_F(FunctionDeclWrapperTest, AttachedTagTypesKeepTheirIdsWhenMovedAndDistinguishNestedTypes) {
+        const std::string source = R"cpp(namespace N {
+            struct {
+                struct { struct Item {}; } left;
+                struct { struct Item {}; } right;
+                enum { First } kind;
+            } value;
+            template<class... T> struct Types {};
+            void pick(decltype(value));
+            void pick(decltype(value.kind));
+            void pick(Types<decltype(value.left)::Item, decltype(value.right)::Item>);
+            void pick(Types<decltype(value.right)::Item, decltype(value.left)::Item>);
+        })cpp";
+        const auto identities = [this](std::string_view code) {
+            UEMeta::DeclDb::reset();
+            std::vector<UEMeta::Hash> ids;
+            for (const auto* function : parse(code))
+                ids.emplace_back(serialize(function)->metadata().decl_id());
+            return ids;
+        };
+        const auto original = identities(source);
+        ASSERT_EQ(original.size(), 4u);
+        EXPECT_EQ(original[0], functionId("::N::pick", "(decltype(::N::value))"));
+        EXPECT_EQ(original[1], functionId("::N::pick", "(decltype(::N::value.kind))"));
+        EXPECT_EQ(original[2], functionId("::N::pick", "(N::Types<decltype(::N::value.left)::Item, decltype(::N::value.right)::Item>)"));
+        EXPECT_NE(original[3], original[2]);
+        EXPECT_EQ(identities("\n\n" + source), original);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, AttachedTagHashesUseTheDeclaratorNameAndTheActualParameterType) {
+        const std::string signatures = R"cpp(
+            template<class T> struct Wrap {};
+            void pick(Value);
+            void pick(Value*);
+            void pick(Wrap<Value>);
+            void member(decltype(Value::child));
+        )cpp";
+        const auto object = parse("struct { struct { int member; } child; } value; using Value = decltype(value);" + signatures);
+        const auto pointer = parse(R"cpp(
+            template<class T> struct Pointee;
+            template<class T> struct Pointee<const T*> { using Type = T; };
+            const struct { struct { int member; } child; } *value;
+            using Value = Pointee<decltype(value)>::Type;
+        )cpp" + signatures);
+        ASSERT_EQ(object.size(), 4u);
+        ASSERT_EQ(pointer.size(), 4u);
+        const std::vector expected{
+            functionId("::pick", "(decltype(::value))"), functionId("::pick", "(decltype(::value) *)"),
+            functionId("::pick", "(Wrap<decltype(::value)>)"), functionId("::member", "(decltype(::value.child))")};
+        for (const auto& functions : {object, pointer}) {
+            UEMeta::DeclDb::reset();
+            for (std::size_t i = 0; i < functions.size(); ++i)
+                expectId(serialize(functions[i])->metadata().decl_id(), expected[i]);
+        }
+    }
+
+    TEST_F(FunctionDeclWrapperTest, ReturnTypeSerializationKeepsClangsUnnamedTypeSpelling) {
+        const auto functions = parse(R"cpp(
+            struct { int value; } global;
+            auto make_global() { return global; }
+            auto make_local() { struct { int value; } local{}; return local; }
+        )cpp");
+        ASSERT_EQ(functions.size(), 2u);
+        for (const auto* function : functions) {
+            const auto& type = serialize(function)->common().return_type().type_name();
+            ASSERT_EQ(type.versions_size(), 1);
+            EXPECT_NE(type.versions(0).value().find("(unnamed"), std::string::npos);
+        }
+    }
+
     TEST_F(FunctionDeclWrapperTest, DistinguishesStorageClassesIncludingCLinkageDeclarations) {
         const auto functions = parse(R"cpp(
             void ordinary(); static void internal(); extern void external();

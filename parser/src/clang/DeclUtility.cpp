@@ -6,6 +6,10 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprConcepts.h"
 #include "clang/AST/QualTypeNames.h"
+#include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/Basic/CharInfo.h"
+#include "clang/Lex/Lexer.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 
@@ -30,6 +34,238 @@ namespace {
         auto policy = UEMeta::getPrintingPolicyForDependence(context, dependent);
         policy.SuppressUnwrittenScope = true;
         return policy;
+    }
+
+    void printFileScope(llvm::raw_ostream& os, const clang::DeclContext* scope, const clang::PrintingPolicy& policy) {
+        // TypeName can lose or repeat the global qualifier across anonymous namespaces.
+        os << "::";
+        while (const auto* ns = llvm::dyn_cast<clang::NamespaceDecl>(scope)) {
+            if (!ns->isAnonymousNamespace()) {
+                ns->printQualifiedName(os, policy);
+                os << "::";
+                return;
+            }
+            scope = ns->getParent()->getRedeclContext();
+        }
+    }
+
+    void printTemplateArguments(llvm::raw_ostream& os, llvm::ArrayRef<clang::TemplateArgument> args,
+                                llvm::function_ref<void(const clang::TemplateArgument&)> print) {
+        os << '<';
+        bool first = true;
+        const auto append = [&](this auto self, const clang::TemplateArgument& arg) -> void {
+            if (arg.getKind() == clang::TemplateArgument::Pack) {
+                for (const auto& element : arg.pack_elements())
+                    self(element);
+                return;
+            }
+            if (!std::exchange(first, false))
+                os << ", ";
+            print(arg);
+        };
+        for (const auto& arg : args)
+            append(arg);
+        os << '>';
+    }
+
+    clang::QualType unwrapDeclarator(clang::QualType type) {
+        while (!type.isNull()) {
+            clang::QualType element;
+            if (type->isPointerType() || type->isReferenceType())
+                element = type->getPointeeType();
+            else if (const auto* array = type->getAsArrayTypeUnsafe())
+                element = array->getElementType();
+            if (element.isNull())
+                break;
+            type = element;
+        }
+        return type;
+    }
+
+    const clang::DeclaratorDecl* getTagDeclarator(const clang::TagDecl& tag) {
+        if (tag.hasNameForLinkage() || !tag.isEmbeddedInDeclarator() || tag.isFreeStanding())
+            return nullptr;
+
+        // The first declarator in the defining declaration owns the type, even when
+        // a comma declarator or a later decltype use embeds the same TagDecl again.
+        for (auto* sibling = tag.getNextDeclInContext(); sibling; sibling = sibling->getNextDeclInContext()) {
+            const auto* value = llvm::dyn_cast<clang::DeclaratorDecl>(sibling);
+            if (!value || !llvm::isa<clang::VarDecl, clang::FieldDecl>(value) || !value->getIdentifier())
+                continue;
+            if (const auto* variable = llvm::dyn_cast<clang::VarDecl>(value); variable && !variable->isFileVarDecl() && !variable->isStaticDataMember())
+                continue;
+            const auto type = unwrapDeclarator(value->getType().getCanonicalType());
+            const auto* target = type.isNull() ? nullptr : type->getAsTagDecl();
+            if (target && target->getCanonicalDecl() == tag.getCanonicalDecl())
+                return value;
+        }
+        return nullptr;
+    }
+
+    std::string getDeclaratorPath(const clang::DeclaratorDecl& value, const clang::PrintingPolicy& policy,
+                                  const UEMeta::TemplateHashPrinter& hash_printer) {
+        // Fields injected by anonymous storage are reached from its enclosing scope.
+        auto* scope = value.getDeclContext()->getRedeclContext();
+        while (const auto* record = llvm::dyn_cast<clang::RecordDecl>(scope)) {
+            if (!record->isAnonymousStructOrUnion())
+                break;
+            scope = record->getDeclContext()->getRedeclContext();
+        }
+        if (scope->isFileContext()) {
+            std::string expression;
+            llvm::raw_string_ostream os{expression};
+            printFileScope(os, scope, policy);
+            os << value.getName();
+            return expression;
+        }
+
+        const auto* record = llvm::dyn_cast<clang::RecordDecl>(scope);
+        if (!record)
+            return {};
+        if (const auto* owner = getTagDeclarator(*record)) {
+            const auto path = getDeclaratorPath(*owner, policy, hash_printer);
+            return path.empty() ? std::string{} : path + '.' + value.getName().str();
+        }
+        if (!record->hasNameForLinkage())
+            return {};
+        if (const auto* cxx = llvm::dyn_cast<clang::CXXRecordDecl>(record); cxx && cxx->isLocalClass())
+            return {};
+        auto name = hash_printer.getTypeHash(value.getASTContext().getCanonicalTagType(record));
+        if (!name.starts_with("::") && !name.starts_with("decltype("))
+            name.insert(0, "::");
+        return name + "::" + value.getName().str();
+    }
+
+    // The owning path identifies the tag. The type being hashed supplies any declarator layers.
+    std::string attachedTagHashName(const clang::TagDecl& tag, const clang::PrintingPolicy& policy,
+                                    const UEMeta::TemplateHashPrinter& hash_printer) {
+        if (const auto* declarator = getTagDeclarator(tag)) {
+            const auto path = getDeclaratorPath(*declarator, policy, hash_printer);
+            if (!path.empty())
+                return "decltype(" + path + ')';
+        }
+        return {};
+    }
+
+    std::string replaceAttachedTags(const std::string& spelling, clang::QualType type, const clang::ASTContext& context,
+                                    const clang::PrintingPolicy& policy, const UEMeta::TemplateHashPrinter& hash_printer) {
+        if (spelling.find("(unnamed") == std::string::npos && spelling.find("(anonymous union") == std::string::npos)
+            return {};
+
+        struct TagNames : clang::RecursiveASTVisitor<TagNames> {
+            const clang::ASTContext& context;
+            const clang::PrintingPolicy& policy;
+            const UEMeta::TemplateHashPrinter& hash_printer;
+            llvm::SmallPtrSet<const clang::TagDecl*, 8> seen;
+            // An ambiguous Clang spelling is never substituted for an arbitrary tag.
+            std::unordered_map<std::string, std::string> replacements;
+
+            TagNames(const clang::ASTContext& context, const clang::PrintingPolicy& policy, const UEMeta::TemplateHashPrinter& hash_printer) :
+                context(context), policy(policy), hash_printer(hash_printer) {}
+
+            std::string tagName(const clang::TagDecl& tag) {
+                if (!tag.hasNameForLinkage())
+                    return attachedTagHashName(tag, policy, hash_printer);
+                std::string name;
+                if (const auto* owner = llvm::dyn_cast<clang::TagDecl>(tag.getDeclContext()->getRedeclContext())) {
+                    name = tagName(*owner);
+                    if (!name.empty()) {
+                        llvm::raw_string_ostream os{name};
+                        os << "::";
+                        if (const auto* alias = tag.getTypedefNameForAnonDecl())
+                            alias->printName(os, policy);
+                        else
+                            tag.printName(os, policy);
+                    }
+                }
+                const auto* specialization = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&tag);
+                if (!specialization)
+                    return name;
+
+                // Render each type argument independently. Distinct nested types can have
+                // the same Clang spelling when their enclosing records are both unnamed.
+                std::string args;
+                llvm::raw_string_ostream os{args};
+                bool changed = false;
+                printTemplateArguments(os, specialization->getTemplateArgs().asArray(), [&](const clang::TemplateArgument& argument) {
+                    if (argument.getKind() == clang::TemplateArgument::Type) {
+                        const auto type = argument.getAsType();
+                        const auto original = clang::TypeName::getFullyQualifiedName(type, context, policy, true);
+                        const auto normalized = replaceAttachedTags(original, type, context, policy, hash_printer);
+                        changed |= !normalized.empty();
+                        os << (normalized.empty() ? original : normalized);
+                    }
+                    else {
+                        argument.print(policy, os, true);
+                    }
+                });
+                if (name.empty() && changed) {
+                    llvm::raw_string_ostream name_os{name};
+                    specialization->getSpecializedTemplate()->printQualifiedName(name_os, policy);
+                }
+                return name.empty() ? name : name + args;
+            }
+
+            bool VisitTagType(const clang::TagType* type) {
+                const auto* tag = type->getDecl();
+                if (!seen.insert(tag).second)
+                    return true;
+                if (const auto* spec = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(tag)) {
+                    for (const auto& arg : spec->getTemplateArgs().asArray())
+                        TraverseTemplateArgument(arg);
+                }
+                const auto replacement = tagName(*tag);
+                if (replacement.empty())
+                    return true;
+                const clang::QualType canonical = context.getCanonicalTagType(tag);
+                for (auto name : {clang::TypeName::getFullyQualifiedName(canonical, context, policy, true), canonical.getAsString(policy)}) {
+                    auto [entry, inserted] = replacements.try_emplace(std::move(name), replacement);
+                    if (!inserted && entry->second != replacement)
+                        entry->second.clear();
+                }
+                return true;
+            }
+        } tags(context, policy, hash_printer);
+        tags.TraverseType(type.getCanonicalType());
+        if (tags.replacements.empty())
+            return {};
+
+        // Match full Clang spellings for the AST tags, with more deeply qualified
+        // names taking precedence. The lexer protects literals in template arguments.
+        std::string normalized;
+        const char* cursor = spelling.data();
+        const char* end = cursor + spelling.size();
+        clang::Lexer lexer(clang::SourceLocation(), context.getLangOpts(), cursor, cursor, end);
+        clang::Token token;
+        while (!lexer.LexFromRawLexer(token) && !token.is(clang::tok::eof)) {
+            const char* token_start = lexer.getBufferLocation() - token.getLength();
+            const std::pair<const std::string, std::string>* longest = nullptr;
+            for (const auto& entry : tags.replacements) {
+                if (entry.second.empty() || (longest && entry.first.size() <= longest->first.size()))
+                    continue;
+                llvm::StringRef rest{token_start, static_cast<size_t>(end - token_start)};
+                if (rest.consume_front(entry.first) &&
+                    (rest.empty() || (static_cast<unsigned char>(rest.front()) < 128 && !clang::isAsciiIdentifierContinue(rest.front()))))
+                    longest = &entry;
+            }
+            if (longest) {
+                normalized.append(cursor, token_start);
+                normalized += longest->second;
+                cursor = token_start + longest->first.size();
+                lexer.seek(static_cast<unsigned>(cursor - spelling.data()), /*IsAtStartOfLine=*/false);
+            }
+        }
+        if (!normalized.empty())
+            normalized.append(cursor, end);
+        return normalized;
+    }
+
+    std::string qualifiedTypeHash(clang::QualType type, const clang::ASTContext& context, const clang::PrintingPolicy& policy,
+                                  const UEMeta::TemplateHashPrinter& hash_printer) {
+        auto spelling = clang::TypeName::getFullyQualifiedName(type, context, policy, true);
+        if (auto normalized = replaceAttachedTags(spelling, type, context, policy, hash_printer); !normalized.empty())
+            return normalized;
+        return spelling;
     }
 }
 
@@ -86,24 +322,20 @@ std::string UEMeta::TemplateHashPrinter::getTypeHash(clang::QualType type) const
 void UEMeta::TemplateHashPrinter::printContext(llvm::raw_ostream& os, const clang::Decl* named_decl) const {
     const auto* scope = named_decl->getDeclContext()->getRedeclContext();
     if (scope->isFileContext()) {
-        // TypeName can lose or repeat the global qualifier across anonymous namespaces.
-        os << "::";
-        while (const auto* space = llvm::dyn_cast<clang::NamespaceDecl>(scope)) {
-            if (!space->isAnonymousNamespace()) {
-                space->printQualifiedName(os, hashPrintingPolicy(getASTContext(), true));
-                os << "::";
-                break;
-            }
-            scope = space->getParent()->getRedeclContext();
-        }
+        printFileScope(os, scope, hashPrintingPolicy(getASTContext(), true));
         return;
     }
-    if (const auto* record = llvm::dyn_cast<clang::RecordDecl>(scope); record && record->hasNameForLinkage()) {
+    if (const auto* record = llvm::dyn_cast<clang::RecordDecl>(scope)) {
+        if (const auto attached = attachedTagHashName(*record, hashPrintingPolicy(getASTContext(), true), *this); !attached.empty()) {
+            os << attached << "::";
+            return;
+        }
         const clang::QualType type = getASTContext().getCanonicalTagType(record);
-        if (!type->isInstantiationDependentType()) {
-            os << "::";
-            printType(os, type);
-            os << "::";
+        if (record->hasNameForLinkage() && !type->isInstantiationDependentType()) {
+            const auto name = getTypeHash(type);
+            if (!name.starts_with("::") && !name.starts_with("decltype("))
+                os << "::";
+            os << name << "::";
             return;
         }
     }
@@ -226,21 +458,7 @@ void UEMeta::TemplateHashPrinter::printArgument(llvm::raw_ostream& os, const cla
 
 /// Flatten argument packs so commas delimit the individual arguments in the hash.
 void UEMeta::TemplateHashPrinter::printArguments(llvm::raw_ostream& os, llvm::ArrayRef<clang::TemplateArgument> args) const {
-    os << '<';
-    bool first = true;
-    const auto print = [&](this auto self, const clang::TemplateArgument& arg) -> void {
-        if (arg.getKind() == clang::TemplateArgument::Pack) {
-            for (const auto& element : arg.pack_elements())
-                self(element);
-            return;
-        }
-        if (!std::exchange(first, false))
-            os << ", ";
-        printArgument(os, arg);
-    };
-    for (const auto& arg : args)
-        print(arg);
-    os << '>';
+    printTemplateArguments(os, args, [&](const auto& arg) { printArgument(os, arg); });
 }
 
 void UEMeta::TemplateHashPrinter::printConcept(llvm::raw_ostream& os, const clang::ConceptReference& concept_ref) const {
@@ -366,15 +584,24 @@ void UEMeta::TemplateHashPrinter::printType(llvm::raw_ostream& os, clang::QualTy
     const bool dependent = type->isInstantiationDependentType();
     auto& context = getASTContext();
     auto policy = hashPrintingPolicy(context, dependent);
+    if (const auto* tag = type->getAsTagDecl(); tag && !tag->hasNameForLinkage()) {
+        if (const auto attached = attachedTagHashName(*tag, policy, *this); !attached.empty()) {
+            const auto qualifiers = type.getQualifiers().getAsString(policy);
+            if (!qualifiers.empty())
+                os << qualifiers << ' ';
+            os << attached;
+            return;
+        }
+    }
     if (!dependent && context.getLangOpts().CPlusPlus) {
         // Clang's fully qualified printer preserves named scopes after suppressing anonymous ones.
         // TypeName also canonicalizes specialization arguments that TagType prints as written.
         policy.FullyQualifiedName = true;
-        os << clang::TypeName::getFullyQualifiedName(type, context, policy, true);
+        os << qualifiedTypeHash(type, context, policy, *this);
         return;
     }
     if (!hasTemplateParameters()) {
-        os << clang::TypeName::getFullyQualifiedName(type, context, policy, true);
+        os << qualifiedTypeHash(type, context, policy, *this);
         return;
     }
 
