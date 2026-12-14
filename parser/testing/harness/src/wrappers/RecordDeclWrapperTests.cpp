@@ -786,9 +786,9 @@ namespace {
         expectProto(*serialize(records[0]), expected);
         const auto files = addedFiles(before);
         ASSERT_EQ(files.size(), 3u);
-        expectOutput(outputPath(metadata("::Outer::Inner", inner_id, 1), "recordbin"));
-        expectOutput(outputPath(metadata("::Outer::Inner::Leaf", recordId("Outer::Inner::Leaf", "", inner_id), 2), "recordbin"));
-        expectOutput(outputPath(metadata("::Outer::Mode", mode_id, 3), "enumbin"));
+        expectOutput(outputPath(metadata("::Outer::Inner", inner_id, 1), "record.bin"));
+        expectOutput(outputPath(metadata("::Outer::Inner::Leaf", recordId("Outer::Inner::Leaf", "", inner_id), 2), "record.bin"));
+        expectOutput(outputPath(metadata("::Outer::Mode", mode_id, 3), "enum.bin"));
         const auto after = outputFiles();
         for (auto* child : records[0]->decls()) {
             if (auto* r = llvm::dyn_cast<clang::RecordDecl>(child))
@@ -1429,7 +1429,7 @@ namespace {
         const auto records = parse("struct StaticWrite {}; struct MemberWrite {}; static union { int x; double y; };");
         ASSERT_EQ(records.size(), 3u);
         auto       ir   = RecordDeclWrapper{records[0], arena}.toIntermediateRepresentation();
-        const auto path = outputPath(std::get<Record*>(ir)->metadata(), "recordbin");
+        const auto path = outputPath(std::get<Record*>(ir)->metadata(), "record.bin");
         ASSERT_FALSE(std::filesystem::exists(path));
         RecordDeclWrapper::toFile(std::move(ir), arena);
         expectOutput(path);
@@ -1437,14 +1437,15 @@ namespace {
         RecordDeclWrapper{records[1], arena}.toFile();
         const auto added = addedFiles(before);
         ASSERT_EQ(added.size(), 1u);
-        EXPECT_EQ(added[0].extension(), ".recordbin");
+        EXPECT_EQ(added[0].extension(), ".bin");
+        EXPECT_EQ(added[0].stem().extension(), ".record");
         expectOutput(added[0]);
         ir = RecordDeclWrapper{records[2], arena}.toIntermediateRepresentation();
         ASSERT_TRUE(std::holds_alternative<Variables>(ir));
         ASSERT_EQ(std::get<Variables>(ir).size(), 2u);
         std::vector<std::filesystem::path> paths;
         for (const auto* item : std::get<Variables>(ir))
-            paths.push_back(outputPath(item->metadata(), "varbin"));
+            paths.push_back(outputPath(item->metadata(), "var.bin"));
         RecordDeclWrapper::toFile(std::move(ir), arena);
         for (const auto& variable_path : paths)
             expectOutput(variable_path);
@@ -1460,7 +1461,7 @@ namespace {
         ASSERT_EQ(records.size(), 1u);
         auto* message = serialize(records[0]);
         EXPECT_THROW(RecordDeclWrapper::toFile(message, nullptr), std::invalid_argument);
-        const auto path = outputPath(message->metadata(), "recordbin");
+        const auto path = outputPath(message->metadata(), "record.bin");
         ASSERT_TRUE(std::filesystem::create_directory(path));
         EXPECT_THROW(RecordDeclWrapper::toFile(message, arena), std::runtime_error);
         EXPECT_TRUE(std::filesystem::remove(path));

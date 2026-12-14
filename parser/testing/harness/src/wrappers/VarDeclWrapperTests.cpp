@@ -844,7 +844,7 @@ namespace {
         const auto variables = parse("int written = 7;");
         ASSERT_EQ(variables.size(), 1u);
         const auto* message = serialize(variables[0]);
-        const auto  path    = outputPath(message->metadata(), "varbin");
+        const auto  path    = outputPath(message->metadata(), "var.bin");
         ASSERT_FALSE(std::filesystem::exists(path));
         VarDeclWrapper::toFile(message, arena);
         expectOutput(path);
@@ -863,7 +863,8 @@ namespace {
             if (std::find(before.begin(), before.end(), entry.path()) != before.end())
                 continue;
             expectOutput(entry.path());
-            EXPECT_EQ(entry.path().extension(), ".varbin");
+            EXPECT_EQ(entry.path().extension(), ".bin");
+            EXPECT_EQ(entry.path().stem().extension(), ".var");
             ++count;
         }
         EXPECT_EQ(count, 1);
@@ -880,7 +881,7 @@ namespace {
         const auto variables = parse("int cannot_write;");
         ASSERT_EQ(variables.size(), 1u);
         const auto* message = serialize(variables[0]);
-        const auto  path    = outputPath(message->metadata(), "varbin");
+        const auto  path    = outputPath(message->metadata(), "var.bin");
         ASSERT_TRUE(std::filesystem::create_directory(path));
         EXPECT_THROW(VarDeclWrapper::toFile(message, arena), std::runtime_error);
         EXPECT_TRUE(std::filesystem::remove(path));

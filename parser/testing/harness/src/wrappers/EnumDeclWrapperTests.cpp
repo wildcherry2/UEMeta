@@ -539,7 +539,7 @@ namespace {
         ASSERT_EQ(enums.size(), 2u);
         auto named = EnumDeclWrapper{enums[0], arena}.toIntermediateRepresentation();
         ASSERT_TRUE(std::holds_alternative<EnumMessage*>(named));
-        const auto enum_path = outputPath(std::get<EnumMessage*>(named)->metadata(), "enumbin");
+        const auto enum_path = outputPath(std::get<EnumMessage*>(named)->metadata(), "enum.bin");
         ASSERT_FALSE(std::filesystem::exists(enum_path));
         EnumDeclWrapper::toFile(std::move(named), arena);
         expectOutput(enum_path);
@@ -548,7 +548,7 @@ namespace {
         ASSERT_TRUE(std::holds_alternative<Variables>(anonymous));
         std::vector<std::filesystem::path> variable_paths;
         for (const auto* variable : std::get<Variables>(anonymous))
-            variable_paths.push_back(outputPath(variable->metadata(), "varbin"));
+            variable_paths.push_back(outputPath(variable->metadata(), "var.bin"));
         ASSERT_EQ(variable_paths.size(), 2u);
         EnumDeclWrapper::toFile(std::move(anonymous), arena);
         for (const auto& path : variable_paths)
@@ -570,9 +570,10 @@ namespace {
             if (std::find(before.begin(), before.end(), entry.path()) != before.end())
                 continue;
             expectOutput(entry.path());
-            if (entry.path().extension() == ".enumbin")
+            EXPECT_EQ(entry.path().extension(), ".bin");
+            if (entry.path().stem().extension() == ".enum")
                 ++enum_count;
-            else if (entry.path().extension() == ".varbin")
+            else if (entry.path().stem().extension() == ".var")
                 ++variable_count;
             else
                 ADD_FAILURE() << "Unexpected output: " << entry.path();
@@ -601,8 +602,8 @@ namespace {
         ASSERT_EQ(enums.size(), 2u);
         for (auto* declaration : enums) {
             auto       ir   = EnumDeclWrapper{declaration, arena}.toIntermediateRepresentation();
-            const auto path = std::holds_alternative<EnumMessage*>(ir) ? outputPath(std::get<EnumMessage*>(ir)->metadata(), "enumbin")
-                                                                       : outputPath(std::get<Variables>(ir).at(0)->metadata(), "varbin");
+            const auto path = std::holds_alternative<EnumMessage*>(ir) ? outputPath(std::get<EnumMessage*>(ir)->metadata(), "enum.bin")
+                                                                       : outputPath(std::get<Variables>(ir).at(0)->metadata(), "var.bin");
             // An existing directory cannot be opened as an output file on either platform.
             ASSERT_TRUE(std::filesystem::create_directory(path));
             EXPECT_THROW(EnumDeclWrapper::toFile(std::move(ir), arena), std::runtime_error);

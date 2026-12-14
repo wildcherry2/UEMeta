@@ -171,7 +171,7 @@ namespace {
 
         static ParserTypes::ReflectionCache readSerializedCache() {
             const auto& cfg = Config::getConfig();
-            const auto path = cfg.getOutputDirectory().getUnderlyingPath() / "cache.reflection";
+            const auto path = cfg.getOutputDirectory().getUnderlyingPath() / "reflection.bin";
             UEMeta::Serializer::getSerializer().awaitPendingSerializations();
             std::filesystem::remove(path);
             ReflectionDb::serializeReflectionCache();

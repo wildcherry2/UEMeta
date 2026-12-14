@@ -960,7 +960,7 @@ namespace {
         const auto functions = parse("void written(); void member_written();");
         ASSERT_EQ(functions.size(), 2u);
         const auto* message = serialize(functions[0]);
-        const auto  path    = outputPath(message->metadata(), "functionbin");
+        const auto  path    = outputPath(message->metadata(), "function.bin");
         ASSERT_FALSE(std::filesystem::exists(path));
         FunctionDeclWrapper<>::toFile(message, arena);
         expectOutput(path);
@@ -970,7 +970,8 @@ namespace {
         std::vector<std::filesystem::path> added;
         std::set_difference(after.begin(), after.end(), before.begin(), before.end(), std::back_inserter(added));
         ASSERT_EQ(added.size(), 1u);
-        EXPECT_EQ(added[0].extension(), ".functionbin");
+        EXPECT_EQ(added[0].extension(), ".bin");
+        EXPECT_EQ(added[0].stem().extension(), ".function");
         expectOutput(added[0]);
     }
 
@@ -980,7 +981,7 @@ namespace {
         ASSERT_EQ(functions.size(), 1u);
         const auto* message = serialize(functions[0]);
         EXPECT_THROW(FunctionDeclWrapper<>::toFile(message, nullptr), std::invalid_argument);
-        const auto path = outputPath(message->metadata(), "functionbin");
+        const auto path = outputPath(message->metadata(), "function.bin");
         ASSERT_TRUE(std::filesystem::create_directory(path));
         EXPECT_THROW(FunctionDeclWrapper<>::toFile(message, arena), std::runtime_error);
         EXPECT_TRUE(std::filesystem::remove(path));

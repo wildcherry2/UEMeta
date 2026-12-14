@@ -227,7 +227,7 @@ namespace {
         fixture_ids.emplace_back(immediate->metadata().decl_id());
 
         UEMeta::MangleDb::serializeMangledNames();
-        const auto path = UEMeta::Config::getConfig().getOutputDirectory().getUnderlyingPath() / "mangled.targets";
+        const auto path = UEMeta::Config::getConfig().getOutputDirectory().getUnderlyingPath() / "mangled.targets.bin";
         std::ifstream input(path, std::ios::binary);
         ParserTypes::MangledNames targets;
         ASSERT_TRUE(targets.ParseFromIstream(&input));

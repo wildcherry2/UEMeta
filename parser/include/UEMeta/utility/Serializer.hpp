@@ -6,7 +6,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <utility>
 
 #include "BS_thread_pool.hpp"
 #include "UEMeta/clang/DeclUtility.hpp"
@@ -35,34 +34,33 @@ namespace UEMeta {
             if (!arena)
                 throw std::invalid_argument("Failed to serialize because arena is null!");
 
-            const auto&            cfg     = Config::getConfig();
-            const bool             is_json = cfg.getFormat() == Config::SerializationFormat::Json;
-            const std::string_view type    = is_json ? "json" : "bin";
-            const auto&            out_dir = cfg.getOutputDirectory().getUnderlyingPath();
-            std::filesystem::path  out_file_path;
+            const auto&            cfg       = Config::getConfig();
+            const std::string_view extension = cfg.getFormat() == Config::SerializationFormat::Json ? ".json" : ".bin";
+            const auto&            out_dir   = cfg.getOutputDirectory().getUnderlyingPath();
+            std::filesystem::path  filename;
             if constexpr (TopLevelProto<PT>) {
                 const ParserTypes::DeclarationMetadata& metadata = msg->metadata();
                 if (cfg.prefersFullNameInFileName()) {
                     auto name = std::string_view{metadata.qualified_name()} | std::views::split(std::string_view{"::"}) |
                                 std::views::join_with(std::string_view{"."}) | std::ranges::to<std::string>();
-                    out_file_path = out_dir / fmtquill::format("{}-{}.{}{}", name, metadata.occurrence_index().versions(0).value(),
-                                                             TOP_LEVEL_EXT<PT>, type);
+                    filename = fmtquill::format("{}-{}.{}", name, metadata.occurrence_index().versions(0).value(), TOP_LEVEL_EXT<PT>);
                 }
                 else {
-                    out_file_path = out_dir / fmtquill::format("{}-{}.{}{}", metadata.decl_id().a(), metadata.decl_id().b(), TOP_LEVEL_EXT<PT>, type);
+                    filename = fmtquill::format("{}-{}.{}", metadata.decl_id().a(), metadata.decl_id().b(), TOP_LEVEL_EXT<PT>);
                 }
             }
             else if constexpr (std::same_as<PT, ParserTypes::ForwardDeclarationList>) {
-                out_file_path = out_dir / (is_json ? "fwd.decljson" : "fwd.declbin");
+                filename = "fwd";
             }
             else if constexpr (std::same_as<PT, ParserTypes::ReflectionCache>) {
-                out_file_path = out_dir / (is_json ? "cache.reflectionjson" : "cache.reflection");
+                filename = "reflection";
             }
             else if constexpr (std::same_as<PT, ParserTypes::MangledNames>) {
-                out_file_path = out_dir / (is_json ? "mangled.targetsjson" : "mangled.targets");
+                filename = "mangled.targets";
             }
 
-            saveToFile(msg, arena, std::move(out_file_path));
+            filename += extension;
+            saveToFile(msg, arena, out_dir / filename);
         }
 
     private:

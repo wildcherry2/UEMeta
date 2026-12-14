@@ -59,7 +59,7 @@ namespace {
     protected:
         static std::filesystem::path forwardPath() {
             return Config::getConfig().getOutputDirectory().getUnderlyingPath() /
-                   (Config::getConfig().getFormat() == Format::Json ? "fwd.decljson" : "fwd.declbin");
+                   (Config::getConfig().getFormat() == Format::Json ? "fwd.json" : "fwd.bin");
         }
 
         static ParserTypes::ForwardDeclarationList readForwardFile() {
@@ -384,7 +384,7 @@ namespace {
             expectVersioned(definition.default_value(), "42");
             expectVersioned(definition.storage_class(), ParserTypes::VAR_STORAGE_CLASS_UNSPECIFIED);
         }
-        EXPECT_EQ(files[0], this->outputPath(definition.metadata(), std::string{UEMeta::TOP_LEVEL_EXT<typename TestFixture::Message>} + "bin"));
+        EXPECT_EQ(files[0], this->outputPath(definition.metadata(), std::string{UEMeta::TOP_LEVEL_EXT<typename TestFixture::Message>} + ".bin"));
         DeclDb::serializeForwardDeclarations();
         auto expected = this->forwardList(R"pb(
             forward_declarations { occurrence_indices: [0, 1, 3] }
@@ -456,7 +456,7 @@ namespace {
         // File names use identity, so also check that duplicate declarations did not overwrite the first occurrence.
         for (std::size_t i = 0; i < ids.size(); ++i) {
             ParserTypes::TLGlobalVariableDeclaration variable;
-            std::ifstream                           input{outputPath(metadata("", ids[i], i), "varbin"), std::ios::binary};
+            std::ifstream                           input{outputPath(metadata("", ids[i], i), "var.bin"), std::ios::binary};
             ASSERT_TRUE(variable.ParseFromIstream(&input));
             expectVersioned(variable.metadata().occurrence_index(), i);
             EXPECT_FALSE(variable.has_default_value());
@@ -479,7 +479,7 @@ namespace {
         EXPECT_EQ(DeclDb::queryDecl(id), variables[1]);
         EXPECT_EQ(outputFiles().size(), 2u);
         ParserTypes::TLGlobalVariableDeclaration definition;
-        std::ifstream                           input{outputPath(metadata("::value", id, 1), "varbin"), std::ios::binary};
+        std::ifstream                           input{outputPath(metadata("::value", id, 1), "var.bin"), std::ios::binary};
         ASSERT_TRUE(definition.ParseFromIstream(&input));
         expectProto(definition.metadata(), metadata("::value", id, 1));
         expectVersioned(definition.default_value(), "7");
@@ -515,13 +515,13 @@ namespace {
         const auto                             function_metadata = metadata("::external", functionId("::external"), 0);
         const auto                             variable_metadata = metadata("::variable", variableId("::variable"), 1);
         ParserTypes::TLFreeFunctionDeclaration function;
-        std::ifstream                          function_file{outputPath(function_metadata, "functionbin"), std::ios::binary};
+        std::ifstream                          function_file{outputPath(function_metadata, "function.bin"), std::ios::binary};
         ASSERT_TRUE(function_file.is_open());
         ASSERT_TRUE(function.ParseFromIstream(&function_file));
         expectProto(function.metadata(), function_metadata);
         EXPECT_FALSE(function.common().has_inline_definition());
         ParserTypes::TLGlobalVariableDeclaration variable;
-        std::ifstream                            variable_file{outputPath(variable_metadata, "varbin"), std::ios::binary};
+        std::ifstream                            variable_file{outputPath(variable_metadata, "var.bin"), std::ios::binary};
         ASSERT_TRUE(variable_file.is_open());
         ASSERT_TRUE(variable.ParseFromIstream(&variable_file));
         expectProto(variable.metadata(), variable_metadata);
