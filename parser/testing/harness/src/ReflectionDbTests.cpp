@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 #include "UEMeta/Cli.hpp"
+#include "UEMeta/clang/MangleDb.hpp"
 #include "UEMeta/clang/MetaPreprocessor.hpp"
 #include "UEMeta/clang/ReflectionDb.hpp"
 #include "UEMeta/clang/wrappers/RecordDeclWrapper.hpp"
@@ -25,6 +26,7 @@
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Tooling/CompilationDatabase.h"
 #include "clang/Tooling/Tooling.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/VirtualFileSystem.h"
@@ -51,6 +53,7 @@ namespace {
                 explicit Consumer(Check check) : check(std::move(check)) {}
                 void HandleTranslationUnit(clang::ASTContext& context) override {
                     ASSERT_FALSE(context.getDiagnostics().hasErrorOccurred()) << "Invalid reflection fixture";
+                    const llvm::scope_exit reset_name_generator([] { UEMeta::MangleDb::resetASTContextForTesting(); });
                     check(context);
                 }
 

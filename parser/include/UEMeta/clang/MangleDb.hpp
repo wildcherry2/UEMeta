@@ -1,7 +1,9 @@
 #pragma once
+#include <optional>
 #include <string>
 #include "absl/container/flat_hash_map.h"
 #include "UEMeta/clang/DeclUtility.hpp"
+#include "clang/AST/Mangle.h"
 
 namespace UEMeta {
     /**
@@ -21,9 +23,16 @@ namespace UEMeta {
         static void registerMangledName(const clang::CXXMethodDecl* fn, const Hash& decl_id, bool reflected);
         /// Serialize registerd names and their hashes
         static void serializeMangledNames();
+
+#ifdef UEM_TESTING
+        /// Release the generator when the test switches or destroys its AST context.
+        static void resetASTContextForTesting(const clang::ASTContext* context = nullptr) noexcept;
+#endif
+
     private:
         MangleDb() = default;
         static absl::flat_hash_map<Hash, std::string> mangled_fns;
+        static std::optional<clang::ASTNameGenerator> name_generator;
 
         static void mangleAndRegister(const clang::FunctionDecl* fn, const Hash& decl_id);
     };

@@ -242,6 +242,32 @@ namespace {
         EXPECT_TRUE(std::is_permutation(actual.begin(), actual.end(), expected.begin(), expected.end()));
     }
 
+    TEST_F(MethodDeclWrapperTest, MangledTargetsUseEachAstContextsAbi) {
+        const auto msvc_functions    = parse("void windows_mangle_fixture();");
+        const auto itanium_functions = parse("void itanium_mangle_fixture();", {"--target=x86_64-unknown-linux-gnu"});
+        ASSERT_EQ(msvc_functions.size(), 1u);
+        ASSERT_EQ(itanium_functions.size(), 1u);
+        const auto msvc_id    = functionId("::windows_mangle_fixture");
+        const auto itanium_id = functionId("::itanium_mangle_fixture");
+        UEMeta::MangleDb::registerMangledName(msvc_functions.front(), msvc_id);
+        UEMeta::MangleDb::registerMangledName(itanium_functions.front(), itanium_id);
+        UEMeta::MangleDb::serializeMangledNames();
+
+        const auto path = UEMeta::Config::getConfig().getOutputDirectory().getUnderlyingPath() / "mangled.targets.bin";
+        std::ifstream input(path, std::ios::binary);
+        ParserTypes::MangledNames targets;
+        ASSERT_TRUE(targets.ParseFromIstream(&input));
+        const auto findMangledName = [&targets](const UEMeta::Hash& id) -> std::string_view {
+            for (const auto& target : targets.mangled_names()) {
+                if (UEMeta::Hash{target.decl_id()} == id)
+                    return target.mangled_name();
+            }
+            return {};
+        };
+        EXPECT_EQ(findMangledName(msvc_id), "?windows_mangle_fixture@@YAXXZ");
+        EXPECT_EQ(findMangledName(itanium_id), "_Z22itanium_mangle_fixturev");
+    }
+
     TEST_F(MethodDeclWrapperTest, DeletedAndDefaultedMembersRetainDefinitionAndEvaluationFlags) {
         const auto functions = parse("struct Owner { constexpr Owner() = default; constexpr ~Owner() = default; void removed() = delete; };");
         ASSERT_EQ(functions.size(), 3u);

@@ -1,6 +1,5 @@
 #include "UEMeta/clang/MangleDb.hpp"
 #include "clang/AST/DeclCXX.h"
-#include "clang/AST/Mangle.h"
 #include "UEMeta/clang/Exception.hpp"
 #include "UEMeta/utility/Serializer.hpp"
 
@@ -38,9 +37,27 @@ namespace UEMeta {
         Serializer::getSerializer().saveToFile(names, arena);
     }
     absl::flat_hash_map<Hash, std::string> MangleDb::mangled_fns{};
+    std::optional<clang::ASTNameGenerator> MangleDb::name_generator;
+
+#ifdef UEM_TESTING
+    void MangleDb::resetASTContextForTesting(const clang::ASTContext* context) noexcept {
+        static const clang::ASTContext* current_context = nullptr;
+        if (current_context != context) {
+            name_generator.reset();
+            current_context = context;
+        }
+    }
+#endif
+
     void MangleDb::mangleAndRegister(const clang::FunctionDecl* fn, const Hash& decl_id) {
-        static clang::ASTNameGenerator name_generator(fn->getASTContext());
-        std::string mangled = name_generator.getName(fn);
+        auto& context = fn->getASTContext();
+#ifdef UEM_TESTING
+        resetASTContextForTesting(&context);
+#endif
+        if (!name_generator)
+            name_generator.emplace(context);
+
+        std::string mangled = name_generator->getName(fn);
         if (mangled.empty()) throw DeclException(fn, "Failed to mangle function!");
         mangled_fns.emplace(decl_id, std::move(mangled));
     }

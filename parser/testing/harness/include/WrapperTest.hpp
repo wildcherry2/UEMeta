@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 #include "UEMeta/clang/DeclDb.hpp"
+#include "UEMeta/clang/MangleDb.hpp"
 #include "UEMeta/clang/ReflectionDb.hpp"
 #include "UEMeta/clang/DeclUtility.hpp"
 #include "clang/Frontend/ASTUnit.h"
@@ -28,10 +29,11 @@ namespace UEMeta::Testing {
         }
 
         void TearDown() override {
-            // Serialization and DeclDb must release AST references before the fixture does.
+            // Release references to fixture ASTs before destroying them.
             DeclDb::awaitPendingSerializations();
             DeclDb::reset();
             ReflectionDb::reset();
+            MangleDb::resetASTContextForTesting();
             asts.clear();
         }
 
