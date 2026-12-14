@@ -50,22 +50,40 @@ namespace {
     }
 
     void printTemplateArguments(llvm::raw_ostream& os, llvm::ArrayRef<clang::TemplateArgument> args,
-                                llvm::function_ref<void(const clang::TemplateArgument&)> print) {
+                                llvm::function_ref<void(const clang::TemplateArgument&, size_t)> print) {
         os << '<';
         bool first = true;
-        const auto append = [&](this auto self, const clang::TemplateArgument& arg) -> void {
+        const auto append = [&](this auto self, const clang::TemplateArgument& arg, size_t index) -> void {
             if (arg.getKind() == clang::TemplateArgument::Pack) {
                 for (const auto& element : arg.pack_elements())
-                    self(element);
+                    self(element, index);
                 return;
             }
             if (!std::exchange(first, false))
                 os << ", ";
-            print(arg);
+            print(arg, index);
         };
-        for (const auto& arg : args)
-            append(arg);
+        for (const auto& [index, arg] : llvm::enumerate(args))
+            append(arg, index);
         os << '>';
+    }
+
+    bool needsTemplateArgumentParens(const clang::Stmt* expression) {
+        // Existing parentheses and ordinary call syntax already delimit their operands.
+        if (!expression || llvm::isa<clang::ParenExpr>(expression))
+            return false;
+        if (const auto* op = llvm::dyn_cast<clang::BinaryOperator>(expression)) {
+            if (op->getOpcode() == clang::BO_GT || op->getOpcode() == clang::BO_Shr || op->getOpcode() == clang::BO_Comma)
+                return true;
+        }
+        if (const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expression)) {
+            if (op->getOperator() == clang::OO_Greater || op->getOperator() == clang::OO_GreaterGreater || op->getOperator() == clang::OO_Comma)
+                return true;
+        }
+        else if (llvm::isa<clang::CallExpr>(expression)) {
+            return false;
+        }
+        return llvm::any_of(expression->children(), needsTemplateArgumentParens);
     }
 
     clang::QualType unwrapDeclarator(clang::QualType type) {
@@ -187,7 +205,7 @@ namespace {
                 std::string args;
                 llvm::raw_string_ostream os{args};
                 bool changed = false;
-                printTemplateArguments(os, specialization->getTemplateArgs().asArray(), [&](const clang::TemplateArgument& argument) {
+                printTemplateArguments(os, specialization->getTemplateArgs().asArray(), [&](const clang::TemplateArgument& argument, size_t) {
                     if (argument.getKind() == clang::TemplateArgument::Type) {
                         const auto type = argument.getAsType();
                         const auto original = clang::TypeName::getFullyQualifiedName(type, context, policy, true);
@@ -457,8 +475,32 @@ void UEMeta::TemplateHashPrinter::printArgument(llvm::raw_ostream& os, const cla
 }
 
 /// Flatten argument packs so commas delimit the individual arguments in the hash.
-void UEMeta::TemplateHashPrinter::printArguments(llvm::raw_ostream& os, llvm::ArrayRef<clang::TemplateArgument> args) const {
-    printTemplateArguments(os, args, [&](const auto& arg) { printArgument(os, arg); });
+void UEMeta::TemplateHashPrinter::printArguments(llvm::raw_ostream& os, llvm::ArrayRef<clang::TemplateArgument> args,
+                                                const clang::TemplateParameterList* params) const {
+    printTemplateArguments(os, args, [&](const clang::TemplateArgument& arg, size_t index) {
+        // An expansion can shift the parameter that a subsequent argument binds to.
+        if (arg.isPackExpansion())
+            params = nullptr;
+        if (params && index < params->size() && arg.getKind() == clang::TemplateArgument::Expression) {
+            const auto* param = llvm::dyn_cast<clang::NonTypeTemplateParmDecl>(params->getParam(static_cast<unsigned>(index)));
+            // A fixed parameter type makes outer grouping redundant. A placeholder
+            // such as decltype(auto) can instead deduce a different type from it.
+            if (param && !param->getType()->getContainedDeducedType()) {
+                const auto* expression = arg.getAsExpr()->IgnoreParenImpCasts();
+                while (const auto* substitution = llvm::dyn_cast<clang::SubstNonTypeTemplateParmExpr>(expression))
+                    expression = substitution->getReplacement()->IgnoreParenImpCasts();
+                // Keep one pair when an operator could look like an argument boundary.
+                const bool grouped = needsTemplateArgumentParens(expression);
+                if (grouped)
+                    os << '(';
+                printExpression(os, expression);
+                if (grouped)
+                    os << ')';
+                return;
+            }
+        }
+        printArgument(os, arg);
+    });
 }
 
 void UEMeta::TemplateHashPrinter::printConcept(llvm::raw_ostream& os, const clang::ConceptReference& concept_ref) const {
@@ -519,10 +561,15 @@ void UEMeta::TemplateHashPrinter::printRequiresExpression(llvm::raw_ostream& os,
 }
 
 void UEMeta::TemplateHashPrinter::printExpression(llvm::raw_ostream& os, const clang::Expr* expression) const {
+    printExpression(os, expression, /*canonical_decltype=*/false);
+}
+
+void UEMeta::TemplateHashPrinter::printExpression(llvm::raw_ostream& os, const clang::Expr* expression, bool canonical_decltype) const {
     // Let Clang handle expression syntax while template references are resolved from AST nodes.
     struct Printer : clang::PrinterHelper {
         const TemplateHashPrinter& hash_printer;
-        explicit Printer(const TemplateHashPrinter& hash_printer) : hash_printer(hash_printer) {}
+        bool canonical_decltype;
+        Printer(const TemplateHashPrinter& hash_printer, bool canonical_decltype) : hash_printer(hash_printer), canonical_decltype(canonical_decltype) {}
 
         std::string parameterSpelling(const clang::NamedDecl* declaration) const {
             const auto* param = llvm::dyn_cast<clang::ParmVarDecl>(declaration);
@@ -532,8 +579,13 @@ void UEMeta::TemplateHashPrinter::printExpression(llvm::raw_ostream& os, const c
             if (const auto found = llvm::find(local_parameters, param); found != local_parameters.end())
                 return "@req" + std::to_string(found - local_parameters.begin());
             const auto* owner = llvm::dyn_cast<clang::FunctionDecl>(param->getDeclContext());
-            if (owner && owner->getCanonicalDecl() == hash_printer.decl->getCanonicalDecl())
+            if (owner && (canonical_decltype || owner->getCanonicalDecl() == hash_printer.decl->getCanonicalDecl())) {
+                // Canonical decltype can reuse an expression from another function.
+                // Clang identifies its parameters by prototype depth and position.
+                if (const auto depth = param->getFunctionScopeDepth(); depth != 0)
+                    return "@arg" + std::to_string(depth) + '.' + std::to_string(param->getFunctionScopeIndex());
                 return "@arg" + std::to_string(param->getFunctionScopeIndex());
+            }
             return {};
         }
 
@@ -573,7 +625,7 @@ void UEMeta::TemplateHashPrinter::printExpression(llvm::raw_ostream& os, const c
             }
             return false;
         }
-    } printer(*this);
+    } printer(*this, canonical_decltype);
     auto policy = hashPrintingPolicy(getASTContext(), expression->isInstantiationDependent());
     policy.PrintAsCanonical = hasTemplateParameters();
     expression->printPretty(os, &printer, policy);
@@ -655,13 +707,14 @@ void UEMeta::TemplateHashPrinter::printType(llvm::raw_ostream& os, clang::QualTy
         else
             tag->printName(os, policy);
         if (const auto* specialization = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(tag))
-            printArguments(os, specialization->getTemplateArgs().asArray());
+            printArguments(os, specialization->getTemplateArgs().asArray(), specialization->getSpecializedTemplate()->getTemplateParameters());
         else if (const auto* primary = tag->getDescribedTemplate())
-            printArguments(os, primary->getTemplateParameters()->getInjectedTemplateArgs(context));
+            printArguments(os, primary->getTemplateParameters()->getInjectedTemplateArgs(context), primary->getTemplateParameters());
     }
     else if (const auto* specialization = unqualified->getAs<clang::TemplateSpecializationType>()) {
         printTemplateName(os, specialization->getTemplateName());
-        printArguments(os, specialization->template_arguments());
+        const auto* templated = specialization->getTemplateName().getAsTemplateDecl();
+        printArguments(os, specialization->template_arguments(), templated ? templated->getTemplateParameters() : nullptr);
     }
     else if (const auto* pack = unqualified->getAs<clang::PackExpansionType>()) {
         printType(os, pack->getPattern());
@@ -673,7 +726,7 @@ void UEMeta::TemplateHashPrinter::printType(llvm::raw_ostream& os, clang::QualTy
     }
     else if (const auto* decltype_type = unqualified->getAs<clang::DecltypeType>()) {
         os << "decltype(";
-        printExpression(os, decltype_type->getUnderlyingExpr());
+        printExpression(os, decltype_type->getUnderlyingExpr(), /*canonical_decltype=*/true);
         os << ')';
     }
     else {

@@ -347,6 +347,67 @@ namespace {
         expectId(serialize(functions[1])->metadata().decl_id(), first);
     }
 
+    TEST_F(FunctionDeclWrapperTest, CanonicalDecltypeKeepsItsIdentityWhenClangReusesAnotherFunctionsExpression) {
+        const std::string function = "template<class T> auto get(const T& value) -> decltype(value.Num());";
+        const auto alone = parse(function);
+        ASSERT_EQ(alone.size(), 1u);
+        const UEMeta::Hash id{serialize(alone.front())->metadata().decl_id()};
+
+        UEMeta::DeclDb::reset();
+        const auto with_earlier = parse("template<class T> auto earlier(const T& first) -> decltype(first.Num()); " + function);
+        ASSERT_EQ(with_earlier.size(), 2u);
+        expectId(serialize(with_earlier.back())->metadata().decl_id(), id);
+
+        UEMeta::DeclDb::reset();
+        const auto renamed = parse("template<class T> auto earlier(const T& other) -> decltype(other.Num()); " + function);
+        ASSERT_EQ(renamed.size(), 2u);
+        expectId(serialize(renamed.back())->metadata().decl_id(), id);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, FixedTypeTemplateArgumentsIgnoreOuterParenthesesButPreserveGrouping) {
+        const std::string prefix = R"cpp(
+            template<bool, class R> struct EnableIf {};
+            template<bool B, class R> using EnableIfT = typename EnableIf<B, R>::Type;
+            template<class T> struct Trait { static constexpr bool Value = true; };
+        )cpp";
+        const auto plain = parse(prefix + "template<class T> EnableIfT<Trait<T>::Value, int> select(T);");
+        ASSERT_EQ(plain.size(), 1u);
+        const UEMeta::Hash id{serialize(plain.front())->metadata().decl_id()};
+
+        UEMeta::DeclDb::reset();
+        const auto parenthesized = parse(prefix + "template<class T> EnableIfT<((Trait<T>::Value)), int> select(T);");
+        ASSERT_EQ(parenthesized.size(), 1u);
+        expectId(serialize(parenthesized.front())->metadata().decl_id(), id);
+
+        const auto grouped = parse(prefix + R"cpp(
+            template<int N> EnableIfT<((N + 2) * 3 == 9), int> test();
+            template<int N> EnableIfT<(N + 2 * 3 == 9), int> test();
+            template<int... N> struct Values {};
+            template<int N> void split(Values<(N, 1)>);
+            template<int N> void split(Values<N, 1>);
+        )cpp");
+        ASSERT_EQ(grouped.size(), 4u);
+        const UEMeta::Hash first{serialize(grouped[0])->metadata().decl_id()};
+        EXPECT_NE(UEMeta::Hash{serialize(grouped[1])->metadata().decl_id()}, first);
+        const UEMeta::Hash comma{serialize(grouped[2])->metadata().decl_id()};
+        EXPECT_NE(UEMeta::Hash{serialize(grouped[3])->metadata().decl_id()}, comma);
+    }
+
+    TEST_F(FunctionDeclWrapperTest, DecltypeAndDeducedArgumentsKeepTypeChangingParentheses) {
+        const auto functions = parse(R"cpp(
+            template<decltype(auto) V> struct Value {};
+            template<class T> void select(Value<T::Count>);
+            template<class T> void select(Value<(T::Count)>);
+            template<class T> auto read(T& item) -> decltype(item.Member);
+            template<class T> auto read(T& item) -> decltype((item.Member));
+        )cpp");
+        ASSERT_EQ(functions.size(), 4u);
+        const UEMeta::Hash value{serialize(functions[0])->metadata().decl_id()};
+        EXPECT_NE(UEMeta::Hash{serialize(functions[1])->metadata().decl_id()}, value);
+        const UEMeta::Hash member{serialize(functions[2])->metadata().decl_id()};
+        EXPECT_NE(UEMeta::Hash{serialize(functions[3])->metadata().decl_id()}, member);
+    }
+
     TEST_F(FunctionDeclWrapperTest, NonTypeParameterAliasesAndFunctionPackNamesKeepIdentity) {
         const auto functions = parse(R"cpp(
             using Index = int;

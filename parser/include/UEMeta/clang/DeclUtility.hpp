@@ -119,7 +119,9 @@ namespace UEMeta {
         bool printTemplateParameter(llvm::raw_ostream& os, const clang::Decl* param, unsigned depth, unsigned index) const;
         void printQualifier(llvm::raw_ostream& os, clang::NestedNameSpecifier qualifier) const;
         void printTemplateName(llvm::raw_ostream& os, clang::TemplateName name) const;
-        void printArguments(llvm::raw_ostream& os, llvm::ArrayRef<clang::TemplateArgument> args) const;
+        void printArguments(llvm::raw_ostream& os, llvm::ArrayRef<clang::TemplateArgument> args,
+                            const clang::TemplateParameterList* params = nullptr) const;
+        void printExpression(llvm::raw_ostream& os, const clang::Expr* expression, bool canonical_decltype) const;
         void printRequiresExpression(llvm::raw_ostream& os, const clang::RequiresExpr& expression) const;
         void printType(llvm::raw_ostream& os, clang::QualType type) const;
 
