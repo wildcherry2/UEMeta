@@ -387,7 +387,7 @@ message ReflectionCache {
 // and accounted for in the vtable layout, or not virtual, but not used in code gen.
 message MangledNames {
   message MangledName {
-    // The demangled name of the function, if available, or the unmangled name if it shouldn't be mangled (like extern "C")
+    // The mangled name of the function, if available, or the unmangled name if it shouldn't be mangled (like extern "C")
     // If this is a constructor, this is C1 (complete object constructor) for a clang parse,
     // or just the constructor mangled name for a msvc parse.
     string mangled_name = 1;
