@@ -330,7 +330,7 @@ message PackedForwardDeclarationList {
   map<string, ForwardDeclarationList> forward_declaration_lists = 1;
 }
 
-message Hash {
+message Hash { //todo change to string and use padded hex, so they can be converted back to ints for code generation if needed
   fixed64 a = 1;
   fixed64 b = 2;
 }
@@ -390,13 +390,13 @@ message MangledNames {
     // The mangled name of the function, if available, or the unmangled name if it shouldn't be mangled (like extern "C")
     // If this is a constructor, this is C1 (complete object constructor) for a clang parse,
     // or just the constructor mangled name for a msvc parse.
+    // May be an empty string if the function is a constructor for an abstract class.
     string mangled_name = 1;
     Hash decl_id = 2;
 
-    // For constructors in clang, these are C2 (base object constructor)/C3 (complete object allocating constructor)
-    // May or may not be present.
-    optional string mangled_C2 = 3;
-    optional string mangled_C3 = 4;
+    // For constructors in clang, this is C2 (base object constructor)
+    // May or may not be present for clang builds; msvc builds don't have this.
+    optional string mangled_c2 = 3;
   }
 
   repeated MangledName mangled_names = 1;
@@ -405,7 +405,12 @@ message MangledNames {
 // contains a list of function locations (AOBs) and their corresponding identity hashes.
 message FunctionLocations {
   message FunctionLocation {
-    string aob = 1;
+    message AOB {
+      string aob = 1;
+      optional bool is_inlined = 2;
+      optional ConstructorType constructor_type = 3;
+    }
+    repeated AOB aobs = 1;
     Hash decl_id = 2;
   }
   repeated FunctionLocation function_locations = 1;

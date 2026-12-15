@@ -36,8 +36,12 @@ ParserTypes::MemberFunction* UEMeta::MethodDeclWrapper::serialize(bool has_known
     if (has_known_layout && decl->isVirtual()) {
         putVirtualDispatchInfo(p_msg);
     }
-
-    MangleDb::registerMangledName(decl, func_id, ReflectionDb::registerReflectable(decl, owner_id, func_id));
+    if (auto* as_ctor = llvm::dyn_cast_or_null<clang::CXXConstructorDecl>(decl)) {
+        MangleDb::registerMangledName(as_ctor, func_id);
+    }
+    else {
+        MangleDb::registerMangledName(decl, func_id, ReflectionDb::registerReflectable(decl, owner_id, func_id));
+    }
     return p_msg;
 }
 

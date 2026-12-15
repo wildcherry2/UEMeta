@@ -128,6 +128,7 @@ namespace UEMeta {
 
 #ifdef UEM_TESTING
         void setFormatForTesting(SerializationFormat value) noexcept { format = value; }
+        void setModeForTesting(Mode value) noexcept { mode = value; }
         void setUnrealExtensionsForTesting(bool value) noexcept { enable_unreal_extensions = value; }
 #endif
 

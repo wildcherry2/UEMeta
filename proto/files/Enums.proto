@@ -108,7 +108,7 @@ enum TemplateSpecializationKind {
     TEMPLATE_SPECIALIZATION_EXPLICIT_INSTANTIATION_DEFINITION = 4;
 }
 
-enum ReflectionKind {
+enum ReflectionKind { //todo these might not need to be bitflags anymore
     REFLECTION_KIND_UNKNOWN = 0;
     REFLECTION_KIND_UCLASS = 1;
     REFLECTION_KIND_UINTERFACE = 2;
@@ -123,6 +123,13 @@ enum ReflectionKind {
     REFLECTION_KIND_DYNAMIC_DELEGATE_MULTICAST_SPARSE = 256;
 }
 
+enum ConstructorType {
+    CONSTRUCTOR_TYPE_NONE = 0;
+    CONSTRUCTOR_TYPE_1 = 1;
+    CONSTRUCTOR_TYPE_2 = 2;
+}
+
+// todo might be able to change these to int64 maps
 message VersionedFunctionDefinitionKind {
     message VersionItem {
         repeated string source_versions = 1;

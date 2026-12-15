@@ -4,6 +4,7 @@
 #include "UEMeta/clang/MangleDb.hpp"
 #include "UEMeta/clang/wrappers/FunctionDeclWrapper.hpp"
 #include "clang/Basic/TargetInfo.h"
+#include "llvm/ADT/ScopeExit.h"
 
 namespace {
     using namespace UEMeta::Testing;
@@ -55,6 +56,34 @@ namespace {
             auto* dispatch = expected.mutable_virtual_dispatch()->mutable_multiple();
             *dispatch->mutable_vtable_index()  = versioned<ParserTypes::VersionedUint64>(index);
             *dispatch->mutable_vtable_offset() = versioned<ParserTypes::VersionedInt64>(offset);
+        }
+
+        static bool serializeAndReadMangledTargets(ParserTypes::MangledNames& targets) {
+            UEMeta::MangleDb::serializeMangledNames();
+            const auto path = UEMeta::Config::getConfig().getOutputDirectory().getUnderlyingPath() / "mangled.targets.bin";
+            std::ifstream input(path, std::ios::binary);
+            return targets.ParseFromIstream(&input);
+        }
+
+        static std::vector<const ParserTypes::MangledNames::MangledName*> targetsFor(const ParserTypes::MangledNames& targets,
+                                                                                    const UEMeta::Hash& id) {
+            std::vector<const ParserTypes::MangledNames::MangledName*> matches;
+            for (const auto& target : targets.mangled_names()) {
+                if (UEMeta::Hash{target.decl_id()} == id)
+                    matches.push_back(&target);
+            }
+            return matches;
+        }
+
+        static void expectMangledTarget(const ParserTypes::MangledNames& targets, const UEMeta::Hash& id, std::string_view name,
+                                        std::optional<std::string_view> c2 = std::nullopt) {
+            SCOPED_TRACE(c2.value_or(name));
+            const auto matches = targetsFor(targets, id);
+            ASSERT_EQ(matches.size(), 1u);
+            EXPECT_EQ(matches.front()->mangled_name(), name);
+            EXPECT_EQ(matches.front()->has_mangled_c2(), c2.has_value());
+            if (c2)
+                EXPECT_EQ(matches.front()->mangled_c2(), *c2);
         }
 
     };
@@ -226,13 +255,11 @@ namespace {
         const auto* immediate = UEMeta::FunctionDeclWrapper{functions.back(), arena}.toIntermediateRepresentation();
         fixture_ids.emplace_back(immediate->metadata().decl_id());
 
-        UEMeta::MangleDb::serializeMangledNames();
-        const auto path = UEMeta::Config::getConfig().getOutputDirectory().getUnderlyingPath() / "mangled.targets.bin";
-        std::ifstream input(path, std::ios::binary);
         ParserTypes::MangledNames targets;
-        ASSERT_TRUE(targets.ParseFromIstream(&input));
+        ASSERT_TRUE(serializeAndReadMangledTargets(targets));
         const std::vector<UEMeta::Hash> expected{functionId("::MangleTargets::call", "(int)"),
-                                                functionId("::MangleTargets::call", "(int,...)")};
+                                                functionId("::MangleTargets::call", "(int,...)"),
+                                                functionId("::MangleTargets::MangleTargets")};
         std::vector<UEMeta::Hash> actual;
         for (const auto& target : targets.mangled_names()) {
             const UEMeta::Hash id{target.decl_id()};
@@ -251,21 +278,144 @@ namespace {
         const auto itanium_id = functionId("::itanium_mangle_fixture");
         UEMeta::MangleDb::registerMangledName(msvc_functions.front(), msvc_id);
         UEMeta::MangleDb::registerMangledName(itanium_functions.front(), itanium_id);
-        UEMeta::MangleDb::serializeMangledNames();
 
-        const auto path = UEMeta::Config::getConfig().getOutputDirectory().getUnderlyingPath() / "mangled.targets.bin";
-        std::ifstream input(path, std::ios::binary);
         ParserTypes::MangledNames targets;
-        ASSERT_TRUE(targets.ParseFromIstream(&input));
-        const auto findMangledName = [&targets](const UEMeta::Hash& id) -> std::string_view {
-            for (const auto& target : targets.mangled_names()) {
-                if (UEMeta::Hash{target.decl_id()} == id)
-                    return target.mangled_name();
-            }
-            return {};
-        };
-        EXPECT_EQ(findMangledName(msvc_id), "?windows_mangle_fixture@@YAXXZ");
-        EXPECT_EQ(findMangledName(itanium_id), "_Z22itanium_mangle_fixturev");
+        ASSERT_TRUE(serializeAndReadMangledTargets(targets));
+        expectMangledTarget(targets, msvc_id, "?windows_mangle_fixture@@YAXXZ");
+        expectMangledTarget(targets, itanium_id, "_Z22itanium_mangle_fixturev");
+    }
+
+    TEST_F(MethodDeclWrapperTest, MicrosoftConstructorTargetsUseOneNamePerOverload) {
+        const auto functions = parse(R"cpp(
+            struct MsvcCtor {
+                __declspec(dllexport) MsvcCtor(int value = 42) {}
+                explicit MsvcCtor(double value) {}
+            };
+            struct MsvcAbstract {
+                MsvcAbstract();
+                virtual void pure() = 0;
+            };
+        )cpp");
+        ASSERT_EQ(functions.size(), 4u);
+        for (auto* constructor : llvm::ArrayRef(functions).drop_back())
+            ASSERT_NE(serialize(constructor), nullptr);
+        ASSERT_NE(serialize(functions.front()), nullptr);
+
+        ParserTypes::MangledNames targets;
+        ASSERT_TRUE(serializeAndReadMangledTargets(targets));
+        expectMangledTarget(targets, functionId("::MsvcCtor::MsvcCtor", "(int)"), "??0MsvcCtor@@QEAA@H@Z");
+        expectMangledTarget(targets, functionId("::MsvcCtor::MsvcCtor", "(double)"), "??0MsvcCtor@@QEAA@N@Z");
+        expectMangledTarget(targets, functionId("::MsvcAbstract::MsvcAbstract"), "??0MsvcAbstract@@QEAA@XZ");
+        EXPECT_TRUE(std::ranges::none_of(targets.mangled_names(), [](const auto& target) {
+            return target.mangled_name().starts_with("??_FMsvcCtor@@");
+        }));
+    }
+
+    TEST_F(MethodDeclWrapperTest, ItaniumConstructorTargetsIncludeOnlyApplicableVariants) {
+        const auto functions = parse(R"cpp(
+            struct ItaniumCtor { ItaniumCtor(int); };
+            struct ItaniumAbstract {
+                ItaniumAbstract();
+                virtual void pure() = 0;
+            };
+        )cpp", {"--target=x86_64-unknown-linux-gnu"});
+        ASSERT_EQ(functions.size(), 3u);
+        ASSERT_NE(serialize(functions[0]), nullptr);
+        ASSERT_NE(serialize(functions[1]), nullptr);
+        ASSERT_NE(serialize(functions[0]), nullptr);
+
+        ParserTypes::MangledNames targets;
+        ASSERT_TRUE(serializeAndReadMangledTargets(targets));
+        expectMangledTarget(targets, functionId("::ItaniumCtor::ItaniumCtor", "(int)"), "_ZN11ItaniumCtorC1Ei", "_ZN11ItaniumCtorC2Ei");
+        expectMangledTarget(targets, functionId("::ItaniumAbstract::ItaniumAbstract"), "", "_ZN15ItaniumAbstractC2Ev");
+    }
+
+    TEST_F(MethodDeclWrapperTest, WindowsGnuConstructorTargetsUseTheItaniumAbi) {
+        const auto functions = parse("struct GnuWinCtor { GnuWinCtor(); };", {"--target=x86_64-w64-windows-gnu"});
+        ASSERT_EQ(functions.size(), 1u);
+        ASSERT_NE(serialize(functions.front()), nullptr);
+
+        ParserTypes::MangledNames targets;
+        ASSERT_TRUE(serializeAndReadMangledTargets(targets));
+        expectMangledTarget(targets, functionId("::GnuWinCtor::GnuWinCtor"), "_ZN10GnuWinCtorC1Ev", "_ZN10GnuWinCtorC2Ev");
+    }
+
+    TEST_F(MethodDeclWrapperTest, ConstructorTargetsSkipDeletedDependentAndConstevalDeclarations) {
+        const auto functions = parse(R"cpp(
+            struct EligibleCtor {
+                constexpr EligibleCtor() = default;
+                EligibleCtor(int) = delete;
+                consteval EligibleCtor(long) {}
+            };
+            template <class T> struct DependentCtor { DependentCtor(T); };
+        )cpp");
+        ASSERT_EQ(functions.size(), 4u);
+        ASSERT_NE(serialize(functions.front()), nullptr);
+        std::vector<UEMeta::Hash> skipped_ids;
+        for (auto* constructor : llvm::ArrayRef(functions).drop_front()) {
+            const auto* message = serialize(constructor);
+            ASSERT_NE(message, nullptr);
+            skipped_ids.emplace_back(message->func_id());
+        }
+
+        ParserTypes::MangledNames targets;
+        ASSERT_TRUE(serializeAndReadMangledTargets(targets));
+        expectMangledTarget(targets, functionId("::EligibleCtor::EligibleCtor"), "??0EligibleCtor@@QEAA@XZ");
+        for (const auto& id : skipped_ids)
+            EXPECT_TRUE(targetsFor(targets, id).empty());
+    }
+
+    TEST_F(MethodDeclWrapperTest, MicrosoftRejectsEmptyConstructorNamesAndItaniumSkipsThem) {
+        // LLVM strips this marker from an assembly label to suppress the target prefix.
+        const auto msvc = parse(R"cpp(struct EmptyMsvcCtor { EmptyMsvcCtor() asm("\001"); };)cpp");
+        ASSERT_EQ(msvc.size(), 1u);
+        EXPECT_THROW((void)serialize(msvc.front()), UEMeta::DeclException<clang::CXXConstructorDecl>);
+
+        const auto itanium = parse(R"cpp(
+            struct EmptyItaniumCtor { EmptyItaniumCtor() asm("\001"); };
+            struct EmptyItaniumAbstract {
+                EmptyItaniumAbstract() asm("\001");
+                virtual void pure() = 0;
+            };
+        )cpp", {"--target=x86_64-unknown-linux-gnu"});
+        ASSERT_EQ(itanium.size(), 3u);
+        ASSERT_NE(serialize(itanium[0]), nullptr);
+        ASSERT_NE(serialize(itanium[1]), nullptr);
+
+        ParserTypes::MangledNames targets;
+        ASSERT_TRUE(serializeAndReadMangledTargets(targets));
+        EXPECT_TRUE(targetsFor(targets, functionId("::EmptyMsvcCtor::EmptyMsvcCtor")).empty());
+        EXPECT_TRUE(targetsFor(targets, functionId("::EmptyItaniumCtor::EmptyItaniumCtor")).empty());
+        EXPECT_TRUE(targetsFor(targets, functionId("::EmptyItaniumAbstract::EmptyItaniumAbstract")).empty());
+    }
+
+    TEST_F(MethodDeclWrapperTest, ConstructorTargetsAreOnlyRegisteredInCompileCommandMode) {
+        const auto functions = parse(R"cpp(
+            struct CacheModeCtor { CacheModeCtor(); };
+            struct ReplModeCtor { ReplModeCtor(); };
+        )cpp");
+        ASSERT_EQ(functions.size(), 2u);
+
+        auto& config = UEMeta::Config::getConfig();
+        using Mode = UEMeta::Config::Mode;
+        const auto previous_mode = config.getMode();
+        const llvm::scope_exit restore_mode{[&config, previous_mode] { config.setModeForTesting(previous_mode); }};
+        config.setModeForTesting(Mode::Parser_Cache);
+        const auto* cache_ctor = serialize(functions[0]);
+        ASSERT_NE(cache_ctor, nullptr);
+        UEMeta::MangleDb::serializeMangledNames();
+        EXPECT_TRUE(outputFiles().empty());
+        config.setModeForTesting(Mode::Repl);
+        const auto* repl_ctor = serialize(functions[1]);
+        ASSERT_NE(repl_ctor, nullptr);
+        UEMeta::MangleDb::serializeMangledNames();
+        EXPECT_TRUE(outputFiles().empty());
+
+        config.setModeForTesting(Mode::Parser_CC);
+        ParserTypes::MangledNames targets;
+        ASSERT_TRUE(serializeAndReadMangledTargets(targets));
+        EXPECT_TRUE(targetsFor(targets, UEMeta::Hash{cache_ctor->func_id()}).empty());
+        EXPECT_TRUE(targetsFor(targets, UEMeta::Hash{repl_ctor->func_id()}).empty());
     }
 
     TEST_F(MethodDeclWrapperTest, DeletedAndDefaultedMembersRetainDefinitionAndEvaluationFlags) {
