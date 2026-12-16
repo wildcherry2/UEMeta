@@ -10,7 +10,7 @@ from utility import generate_proto, invoke_parser_cc
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     generate_proto()
-    version = "4.1"
+    version = "5.6"
     parser_dir = Path(__file__).resolve().parents[1] / "parser/out"
     headers = ["CoreMinimal.h", "UObject/Object.h"]
     modules = ["Core", "CoreUObject", "Engine"]
@@ -20,7 +20,7 @@ if __name__ == "__main__":
         # For UE 4.10–4.19, use the VS 2015 script at Microsoft Visual Studio 14.0\VC\vcvarsall.bat.
         # Use the VS 2022 script with v141 (14.16) installed for UE 4.20–4.22.
         # Use the VS 2022 script with v142 (14.29) installed for UE 4.23–4.27.
-        vcvarsall = Path(r"C:\Program Files (x86)\Microsoft Visual Studio 12.0\VC\vcvarsall.bat")
+        vcvarsall = Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat")
         intermediate_dir = Path(r"D:\intermediate")
         compile_commands = generate_compile_commands(version, intermediate_dir, "Win64", "Shipping", pat,
                                                      headers, modules, vcvarsall)
@@ -38,7 +38,7 @@ if __name__ == "__main__":
                     enable_unreal_extensions=True,
                     log_level="info",
                     format="json",
-                    output=output / version)
+                    output=output / sys.platform / version)
 
 
     #todo crash on bad flags

@@ -408,7 +408,8 @@ message FunctionLocations {
     message AOB {
       string aob = 1;
       optional bool is_inlined = 2;
-      optional ConstructorType constructor_type = 3;
+      // For constructors from a clang parse, this is true if the aob is for a C2 constructor
+      optional bool is_special_constructor = 3;
     }
     repeated AOB aobs = 1;
     Hash decl_id = 2;

@@ -2,3 +2,6 @@ pathlib~=1.0.1
 protobuf~=7.36.0
 psutil~=7.2.2
 python-on-whales~=0.81.0
+purepdb~=0.6.0
+iced-x86~=1.22.0
+lief~=1.0.0
