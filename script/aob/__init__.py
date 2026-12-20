@@ -3,10 +3,10 @@ from pathlib import Path
 from proto.TopLevel_pb2 import FunctionLocations
 
 from . import windows
+from .masking import MaskType, generate_patterns, generate_pattern
 from .common import parse_mangled_targets, write_resolved_targets
 
-__all__ = ["resolve_aobs"]
-
+__all__ = ["resolve_aobs", "MaskType", "generate_pattern", "generate_patterns"]
 
 def resolve_aobs(*, mangled_targets_path: Path, debug_sym_path: Path | None = None, binary_path: Path,
                  resolved_targets_path: Path | None = None) -> FunctionLocations:

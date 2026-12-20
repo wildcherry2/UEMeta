@@ -25,15 +25,16 @@ class HashableFunctionLocation(HashableId):
     def __init__(self, location: FunctionLocations.FunctionLocation):
         super().__init__(location.decl_id)
         self.location = location
-        self._seen_aobs: set[tuple[str, bool, bool]] = set()
+        self._seen_aobs: set[tuple[int, int, bool, bool]] = set()
 
-    def add_aob(self, mask: str, *, is_inlined: bool, is_c2: bool) -> None:
-        key = (mask, is_inlined, is_c2)
+    def add_aob(self, aob: FunctionLocations.FunctionLocation.AOB, *, is_inlined: bool, is_c2: bool) -> None:
+        key = (aob.ip, len(aob.raw), is_inlined, is_c2)
         if key in self._seen_aobs:
             return
-        aob = self.location.aobs.add(aob=mask)
+        stored_aob = self.location.aobs.add()
+        stored_aob.CopyFrom(aob)
         if is_inlined:
-            aob.is_inlined = True
+            stored_aob.is_inlined = True
         if is_c2:
-            aob.is_special_constructor = True
+            stored_aob.is_special_constructor = True
         self._seen_aobs.add(key)

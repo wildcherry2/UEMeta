@@ -9,7 +9,12 @@ from purepdb import PDB
 from proto.TopLevel_pb2 import FunctionLocations, MangledNames
 from utility.hashable import HashableFunctionLocation, HashableId
 
-from .masking import mask_code
+from .masking import MaskType, generate_patterns
+
+
+_NO_OPERANDS = MaskType.NO_IMM | MaskType.NO_MEM_DSP
+_NO_EMBEDDED_OPERANDS = _NO_OPERANDS | MaskType.NO_ENCODED_OPERAND
+_PATTERN_MASKS = {MaskType.NO_IMM, _NO_OPERANDS, _NO_EMBEDDED_OPERANDS}
 
 
 def resolve_aobs(mangled_names: MangledNames, debug_symbol_path: Path, binary_path: Path) -> FunctionLocations:
@@ -58,16 +63,16 @@ def _fill_locations(pdb: PDB, pe: PE.Binary, image: mmap,
     for function in pdb.functions():
         if function.source != "proc" or function.rva is None or not function.code_size:
             continue
-        mask = None
+        aob = None
         for name in function.names:
             if not (targets := mangle_map.get(name)):
                 continue
-            if mask is None:
-                mask = _mask_range(image, pe, function.rva, function.code_size)
-                if mask is None:
+            if aob is None:
+                aob = _range_aob(image, pe, function.rva, function.code_size)
+                if aob is None:
                     break
             for location, is_c2 in targets:
-                location.add_aob(mask, is_inlined=False, is_c2=is_c2)
+                location.add_aob(aob, is_inlined=False, is_c2=is_c2)
 
     for site in pdb.inline_sites():
         if not (targets := mangle_map.get(site.name)):
@@ -76,13 +81,13 @@ def _fill_locations(pdb: PDB, pe: PE.Binary, image: mmap,
             rva = pdb.to_rva(site.segment, offset)
             if rva is None or size <= 0:
                 continue
-            mask = _mask_range(image, pe, rva, size)
-            if mask is not None:
+            aob = _range_aob(image, pe, rva, size)
+            if aob is not None:
                 for location, is_c2 in targets:
-                    location.add_aob(mask, is_inlined=True, is_c2=is_c2)
+                    location.add_aob(aob, is_inlined=True, is_c2=is_c2)
 
 
-def _mask_range(image: mmap, pe: PE.Binary, rva: int, size: int) -> str | None:
+def _range_aob(image: mmap, pe: PE.Binary, rva: int, size: int) -> FunctionLocations.FunctionLocation.AOB | None:
     start = pe.rva_to_offset(rva)
     section = pe.section_from_offset(start)
     if section is None or not section.pointerto_raw_data:
@@ -94,5 +99,13 @@ def _mask_range(image: mmap, pe: PE.Binary, rva: int, size: int) -> str | None:
     if (section.virtual_address <= rva and
         rva + size <= section.virtual_address + raw_size and
         end <= min(len(image), section.pointerto_raw_data + raw_size)):
-        return mask_code(image[start:end], rva)
+        raw = image[start:end]
+        patterns = generate_patterns(raw, rva, _PATTERN_MASKS)
+        return FunctionLocations.FunctionLocation.AOB(
+            raw=raw,
+            ip=rva,
+            no_immediates=patterns[MaskType.NO_IMM] or "",
+            no_operands=patterns[_NO_OPERANDS] or "",
+            no_embedded_operands=patterns[_NO_EMBEDDED_OPERANDS] or "",
+        )
     return None
