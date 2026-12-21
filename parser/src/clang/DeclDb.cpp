@@ -261,8 +261,8 @@ UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryType(clang::QualType type, clan
 static bool isOutsideWhitelist(const clang::Decl* decl) {
     if (!decl)
         return false;
-    const auto& root = UEMeta::Config::getConfig().getWhitelistSubpath();
-    if (root.isEmptyPath())
+    const auto& roots = UEMeta::Config::getConfig().getWhitelistSubpaths();
+    if (roots.empty())
         return false;
 
     const auto& sm = decl->getASTContext().getSourceManager();
@@ -274,13 +274,17 @@ static bool isOutsideWhitelist(const clang::Decl* decl) {
     llvm::SmallString<256> source{real_path.empty() ? file->getName() : real_path};
     sm.getFileManager().makeAbsolutePath(source, /*Canonicalize=*/true);
 
-    // Include the directory separator so sibling directory names cannot match.
-    auto prefix = root.getUnderlyingPath().u8string();
-    constexpr auto separator = static_cast<char8_t>(std::filesystem::path::preferred_separator);
-    if (prefix.back() != separator)
-        prefix.push_back(separator);
-    const llvm::StringRef directory{reinterpret_cast<const char*>(prefix.data()), prefix.size()};
-    return !llvm::sys::path::replace_path_prefix(source, directory, {});
+    for (const auto& root : roots) {
+        // Include the directory separator so sibling directory names cannot match.
+        auto prefix = root.u8string();
+        constexpr auto separator = static_cast<char8_t>(std::filesystem::path::preferred_separator);
+        if (prefix.back() != separator)
+            prefix.push_back(separator);
+        const llvm::StringRef directory{reinterpret_cast<const char*>(prefix.data()), prefix.size()};
+        if (llvm::sys::path::replace_path_prefix(source, directory, {}))
+            return false;
+    }
+    return true;
 }
 
 void UEMeta::DeclDb::serializeIfNeeded(clang::EnumDecl* decl) {

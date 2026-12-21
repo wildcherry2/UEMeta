@@ -100,8 +100,8 @@ namespace UEMeta {
          */
         [[nodiscard]] const StablePath& getOutputDirectory() const;
 
-        /// @brief Returns the optional source path that limits declaration serialization.
-        [[nodiscard]] const StablePath& getWhitelistSubpath() const;
+        /// @brief Returns the source directories that limit declaration serialization.
+        [[nodiscard]] const std::unordered_set<std::filesystem::path>& getWhitelistSubpaths() const;
 
         /**
          * @brief Returns the version of files that is being parsed (all commands)
@@ -133,7 +133,7 @@ namespace UEMeta {
         void setFormatForTesting(SerializationFormat value) noexcept { format = value; }
         void setModeForTesting(Mode value) noexcept { mode = value; }
         void setUnrealExtensionsForTesting(bool value) noexcept { enable_unreal_extensions = value; }
-        void setWhitelistSubpathForTesting(const StablePath& path) { whitelist_subpath = path; }
+        void setWhitelistSubpathsForTesting(std::unordered_set<std::filesystem::path> paths) { whitelist_subpaths = std::move(paths); }
 #endif
 
         /**
@@ -197,7 +197,7 @@ namespace UEMeta {
         std::vector<std::string>           additional_clang_args{};
         StablePath                         log{};
         StablePath                         output_directory{};
-        StablePath                         whitelist_subpath{};
+        std::unordered_set<std::filesystem::path> whitelist_subpaths{};
         StablePath                         ast_file{};
         std::string                        compile_commands{};
         std::filesystem::path::string_type file_delimiter{std::filesystem::path{"UnrealEngine"}.native()};

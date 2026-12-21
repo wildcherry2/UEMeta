@@ -569,8 +569,11 @@ namespace {
         const auto output = Config::getConfig().getOutputDirectory().getUnderlyingPath();
         const auto project = output / "project";
         const auto vendor = output / "project-vendor";
+        const auto support = output / "support";
         std::filesystem::create_directories(project);
         std::filesystem::create_directories(vendor);
+        std::filesystem::create_directories(support);
+        std::ofstream{support / "types.hpp"} << "struct Support {};";
         std::ofstream{vendor / "vendor.hpp"} << R"cpp(
             struct Vendor {};
             template<class T> struct VendorTemplate {};
@@ -587,16 +590,17 @@ namespace {
         struct ResetWhitelist {
             ~ResetWhitelist() {
                 DeclDb::setPreprocessingRecord(nullptr);
-                Config::getConfig().setWhitelistSubpathForTesting({});
+                Config::getConfig().setWhitelistSubpathsForTesting({});
             }
         } reset_whitelist;
-        Config::getConfig().setWhitelistSubpathForTesting(UEMeta::StablePath{project});
+        Config::getConfig().setWhitelistSubpathsForTesting({project, support});
 
         auto* context = parseCode(R"cpp(
             #define VENDOR_HEADER(file) file
             #include VENDOR_HEADER(\
                 "../project-vendor/vendor.hpp")
             #include "./platform.hpp"
+            #include "../support/types.hpp"
             DECLARE_LOCAL
             decltype(vendorObject) localGlobal;
             struct Local {
@@ -604,6 +608,7 @@ namespace {
                 VendorTemplate<int>* pending;
                 System* system;
                 decltype(vendorObject) anonymousReference;
+                Support support;
                 #include "../project-vendor/members.inc"
                 enum Kind {
                     LocalValue,
@@ -624,7 +629,7 @@ namespace {
             DeclDb::serializeIfNeeded(variable);
         const auto local = declarations<clang::RecordDecl>(scope, "Local");
         ASSERT_EQ(local.size(), 1u);
-        ASSERT_EQ(outputFiles().size(), 7u); // Three records, one enum, one variable, and the two source directories.
+        ASSERT_EQ(outputFiles().size(), 9u); // Four records, one enum, one variable, and three source directories.
 
         const auto read = [](const clang::Decl* decl, std::string_view extension, auto& message) {
             const auto identity = DeclDb::queryDeclIdentity(decl);
@@ -636,13 +641,14 @@ namespace {
         };
         ParserTypes::TLRecordDeclaration record;
         ASSERT_NO_FATAL_FAILURE(read(local.front(), "record.bin", record));
-        ASSERT_EQ(record.fields_size(), 6);
+        ASSERT_EQ(record.fields_size(), 7);
         expectVersioned(record.fields(0).type_ref().type_ref().header(), "../project-vendor/vendor.hpp");
         expectVersioned(record.fields(1).type_ref().type_ref().header(), "../project-vendor/vendor.hpp");
         expectVersioned(record.fields(2).type_ref().type_ref().header(), "./platform.hpp");
         expectVersioned(record.fields(3).type_ref().type_ref().header(), "../project-vendor/vendor.hpp");
-        EXPECT_EQ(record.fields(4).name(), "includedField");
-        EXPECT_TRUE(record.fields(5).type_ref().has_anon_record());
+        EXPECT_TRUE(record.fields(4).type_ref().type_ref().has_decl_id());
+        EXPECT_EQ(record.fields(5).name(), "includedField");
+        EXPECT_TRUE(record.fields(6).type_ref().has_anon_record());
 
         const auto globals = declarations<clang::VarDecl>(scope, "localGlobal");
         ASSERT_EQ(globals.size(), 1u);

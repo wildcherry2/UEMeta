@@ -137,9 +137,9 @@ const UEMeta::StablePath& UEMeta::Config::getOutputDirectory() const {
     return output_directory;
 }
 
-const UEMeta::StablePath& UEMeta::Config::getWhitelistSubpath() const {
+const std::unordered_set<std::filesystem::path>& UEMeta::Config::getWhitelistSubpaths() const {
     assertInitialized();
-    return whitelist_subpath;
+    return whitelist_subpaths;
 }
 
 const std::string& UEMeta::Config::getVersion() const {
@@ -230,11 +230,16 @@ UEMeta::Config::InitializationResult UEMeta::Config::initialize(int argc, char**
     main_app.add_flag("--sync", cfg.sync_serialization, SYNC_HELP)
         ->default_val(false);
     main_app.add_option("-l,--log", cfg.log, LOG_HELP);
-    main_app.add_option("--whitelist-subpath", cfg.whitelist_subpath,
-                        "Serialize declarations under this absolute directory. Types outside it are referenced by header.")
+    std::unordered_set<std::string> whitelist_subpaths;
+    main_app.add_option("--whitelist-subpath", whitelist_subpaths,
+                        "Serialize declarations under this absolute directory. Repeat for more directories. "
+                        "Types outside them are referenced by header.")
+        ->expected(1)
+        ->allow_extra_args(false)
+        ->take_all()
         ->check(CLI::ExistingDirectory)
         ->check([](const std::string& value) -> std::string {
-            return std::filesystem::path(value).is_absolute() ? "" : "Path must be absolute";
+            return CLI::to_path(value).is_absolute() ? "" : "Path must be absolute";
         });
     main_app.add_option("--version", cfg.version)
         ->required();
@@ -277,6 +282,12 @@ UEMeta::Config::InitializationResult UEMeta::Config::initialize(int argc, char**
 
     if (const auto result = try_cli_parse(); result != InitializationResult::Success)
         return result;
+
+    for (const auto& path : whitelist_subpaths) {
+        const StablePath normalized{CLI::to_path(path)};
+        if (!normalized.isEmptyPath())
+            cfg.whitelist_subpaths.insert(normalized.getUnderlyingPath());
+    }
 
     if (cfg.mode == Mode::Parser_CC) {
         if (cfg.compile_commands.empty()) {
