@@ -7,7 +7,7 @@ from upg._toolchain.windows import get_windows_sdk_version
 
 
 def write_harness_sources(major: int, minor: int, patch: int, unreal_root: Path, headers: list[str],
-                          modules: list[str]) -> tuple[Path, str | None]:
+                          modules: list[str], additional_project_statements: str) -> tuple[Path, str | None]:
     """Return the project and the marker contents to write after successful generation."""
     project_root = unreal_root.parent / "MetadataHarness"
     uproject = project_root / "MetadataHarness.uproject"
@@ -49,7 +49,7 @@ def write_harness_sources(major: int, minor: int, patch: int, unreal_root: Path,
         """)
 
     with open(analysis_cpp, "w", encoding="utf-8") as analysis_cpp_file:
-        analysis_cpp_file.write(get_metadata_analysis_cpp(major, minor, headers))
+        analysis_cpp_file.write(get_metadata_analysis_cpp(major, minor, headers, additional_project_statements))
     return uproject, marker_contents
 
 
@@ -191,10 +191,10 @@ def get_metadata_harness_h(major: int, minor: int):
                 """
 
 
-def get_metadata_analysis_cpp(major: int, minor: int, include_list: list[str]) -> str:
+def get_metadata_analysis_cpp(major: int, minor: int, include_list: list[str], additional_project_statements: str) -> str:
     includes = "".join(f'#include "{header.replace("\\", "/")}"\n' for header in include_list)
     if major == 4 and minor <= 14:
         includes = includes.replace("CoreMinimal.h", "Core.h")
         if minor < 14:
             includes = includes.replace("UObject/Object.h", "CoreUObject.h")
-    return f'#include "MetadataHarness.h"\n{includes}'
+    return f'#include "MetadataHarness.h"\n{includes}\n{additional_project_statements}'

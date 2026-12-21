@@ -22,7 +22,7 @@ logging.basicConfig(
 #todo platform/config should be enums from config
 def generate_compile_commands(version_or_tag: str, intermediate_dir: Path, platform: str, config: str, pat: str,
                               headers: list[str], modules: list[str], inject_vars_script: Path | str | None = None, *,
-                              cleanup_container: bool = False) -> Path:
+                              cleanup_container: bool = False, additional_project_statements: str = "") -> Path:
     if sys.platform not in ("win32", "linux"):
         raise NotImplementedError(f"Unreal build pipeline is unsupported on {sys.platform!r}.")
     if sys.platform == "win32" and platform.casefold() != "win64":
@@ -53,7 +53,7 @@ def generate_compile_commands(version_or_tag: str, intermediate_dir: Path, platf
         token = container_execution.set(container)
         try:
             setup(major, minor, patch, git.root, pat)
-            uproject_file = write_project_files(major, minor, patch, git.root, headers, modules, inject_vars_script)
+            uproject_file = write_project_files(major, minor, patch, git.root, headers, modules, inject_vars_script, additional_project_statements)
             build(major, minor, patch, git.root, uproject_file, platform, config, inject_vars_script)
             database = write_compile_commands(major, minor, git.root, uproject_file, platform, config,
                                               inject_vars_script=inject_vars_script)

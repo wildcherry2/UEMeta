@@ -12,7 +12,7 @@ __all__ = ["write_project_files"]
 
 
 def write_project_files(major: int, minor: int, patch: int, unreal_root: Path, headers: list[str],
-                        modules: list[str], inject_vars_script: Path | str | None) -> Path:
+                        modules: list[str], inject_vars_script: Path | str | None, additional_project_statements: str) -> Path:
     version = (major, minor)
     if version < (4, 0):
         raise ValueError(f"Unsupported Unreal project version {major}.{minor}.{patch}.")
@@ -23,7 +23,7 @@ def write_project_files(major: int, minor: int, patch: int, unreal_root: Path, h
         # UnrealHeaderTool can build as a separate target.
         _write_windows_build_config(unreal_root, major, minor)
 
-    uproject, marker_contents = write_harness_sources(major, minor, patch, unreal_root, headers, modules)
+    uproject, marker_contents = write_harness_sources(major, minor, patch, unreal_root, headers, modules, additional_project_statements)
     if marker_contents is None:
         return uproject
 
