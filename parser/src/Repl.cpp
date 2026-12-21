@@ -47,6 +47,7 @@ void UEMeta::Repl::startLoop() {
                 args.emplace_back("--target=x86_64-pc-windows-msvc");
                 #endif
             }
+            args.insert(args.end(), {"-Xclang", "-detailed-preprocessing-record"});
             args.emplace_back("-resource-dir=" + (StablePath::currentProgramDirectory() / "resources").string());
             return args;
         }();
@@ -65,7 +66,7 @@ void UEMeta::Repl::startLoop() {
         }
 
         clang::ASTContext& ast_context = ast_unit->getASTContext();
-        MetaASTConsumer consumer("repl.cpp");
+        MetaASTConsumer consumer("repl.cpp", ast_unit->getPreprocessor());
         consumer.Initialize(ast_context);
         consumer.HandleTranslationUnit(ast_context);
 

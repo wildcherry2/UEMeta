@@ -598,7 +598,7 @@ void UEMeta::RecordDeclWrapper::addNestedHash(const ParserTypes::DeclarationMeta
 // DeclDb::queryType unwraps pointer/reference/array layers and resolves instantiations to
 // their source primary/partial specialization; explicit specializations keep their own
 // declaration. Generated instantiation identities are never queried. Its QueryResult is NOT always a
-// hash: it may be an earlier forward occurrence, a system-header name, a bool indicating
+// hash: it may be an earlier forward occurrence, an external header name, a bool indicating
 // builtin/dependent versus unknown, or monostate for failure. putTypeRef encodes these
 // alternatives; a missing hash alone is not an error and must not invent a new identity.
 //
@@ -626,7 +626,9 @@ void UEMeta::RecordDeclWrapper::putFieldType(clang::QualType type, ParserTypes::
         else
             break;
     }
-    if (auto* tag = underlying->getAsTagDecl(); tag && !tag->hasNameForLinkage() && tag->isEmbeddedInDeclarator() && !tag->isFreeStanding()) {
+    // A record owns inline definitions introduced by includes in its body.
+    if (auto* tag = underlying->getAsTagDecl(); tag && !tag->hasNameForLinkage() && tag->isEmbeddedInDeclarator() &&
+        !tag->isFreeStanding() && (!std::holds_alternative<llvm::StringRef>(query) || decl->Encloses(tag->getDeclContext()))) {
         if (auto* record = llvm::dyn_cast_or_null<clang::RecordDecl>(tag->getDefinition())) {
             DeclDb::addDeclarationAsVisited(record);
             const auto  result = RecordDeclWrapper(record, arena, getTemplateContext()).toIntermediateRepresentation();

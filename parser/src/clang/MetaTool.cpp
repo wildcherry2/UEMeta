@@ -180,7 +180,7 @@ int UEMeta::MetaTool::runClangTool() {
         return 1;
     }
 
-    MetaASTConsumer consumer(ast->getOriginalSourceFileName().str());
+    MetaASTConsumer consumer(ast->getOriginalSourceFileName().str(), ast->getPreprocessor());
     consumer.Initialize(ast->getASTContext());
     consumer.HandleTranslationUnit(ast->getASTContext());
     return ast->getDiagnostics().hasErrorOccurred() ? 1 : 0;

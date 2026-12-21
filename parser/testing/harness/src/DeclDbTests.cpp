@@ -8,6 +8,7 @@
 #include "UEMeta/clang/DeclUtility.hpp"
 #include "WrapperTest.hpp"
 #include "clang/AST/DeclTemplate.h"
+#include "clang/Lex/Preprocessor.h"
 #include "google/protobuf/util/json_util.h"
 
 namespace {
@@ -562,6 +563,99 @@ namespace {
             expectQuery(DeclDb::queryType(type), identity(13, 17));
         }
         EXPECT_TRUE(outputFiles().empty());
+    }
+
+    TEST_F(DeclDbTest, WhitelistFiltersDeclarationsAndPreservesExternalHeaderReferences) {
+        const auto output = Config::getConfig().getOutputDirectory().getUnderlyingPath();
+        const auto project = output / "project";
+        const auto vendor = output / "project-vendor";
+        std::filesystem::create_directories(project);
+        std::filesystem::create_directories(vendor);
+        std::ofstream{vendor / "vendor.hpp"} << R"cpp(
+            struct Vendor {};
+            template<class T> struct VendorTemplate {};
+            enum VendorEnum { Value };
+            void vendorFunction() {}
+            int vendorVariable;
+            static struct { int value; } vendorObject;
+            #define DECLARE_LOCAL struct Generated {};
+        )cpp";
+        std::ofstream{vendor / "members.inc"} << "int includedField; struct IncludedNested {}; struct { int value; } includedAnon;";
+        std::ofstream{vendor / "enumerators.inc"} << "IncludedValue,";
+        std::ofstream{project / "platform.hpp"} << "#pragma clang system_header\nstruct System {};\n";
+
+        struct ResetWhitelist {
+            ~ResetWhitelist() {
+                DeclDb::setPreprocessingRecord(nullptr);
+                Config::getConfig().setWhitelistSubpathForTesting({});
+            }
+        } reset_whitelist;
+        Config::getConfig().setWhitelistSubpathForTesting(UEMeta::StablePath{project});
+
+        auto* context = parseCode(R"cpp(
+            #define VENDOR_HEADER(file) file
+            #include VENDOR_HEADER(\
+                "../project-vendor/vendor.hpp")
+            #include "./platform.hpp"
+            DECLARE_LOCAL
+            decltype(vendorObject) localGlobal;
+            struct Local {
+                Vendor* vendor;
+                VendorTemplate<int>* pending;
+                System* system;
+                decltype(vendorObject) anonymousReference;
+                #include "../project-vendor/members.inc"
+                enum Kind {
+                    LocalValue,
+                    #include "../project-vendor/enumerators.inc"
+                };
+            };
+        )cpp", (project / "main.cpp").generic_string(), {"-Xclang", "-detailed-preprocessing-record"});
+        ASSERT_NE(context, nullptr);
+        DeclDb::setPreprocessingRecord(getLastPreprocessor().getPreprocessingRecord());
+        auto* scope = context->getTranslationUnitDecl();
+        for (auto* record : declarations<clang::RecordDecl>(scope))
+            DeclDb::serializeIfNeeded(record);
+        for (auto* enumeration : declarations<clang::EnumDecl>(scope))
+            DeclDb::serializeIfNeeded(enumeration);
+        for (auto* function : declarations<clang::FunctionDecl>(scope))
+            DeclDb::serializeIfNeeded(function);
+        for (auto* variable : declarations<clang::VarDecl>(scope))
+            DeclDb::serializeIfNeeded(variable);
+        const auto local = declarations<clang::RecordDecl>(scope, "Local");
+        ASSERT_EQ(local.size(), 1u);
+        ASSERT_EQ(outputFiles().size(), 7u); // Three records, one enum, one variable, and the two source directories.
+
+        const auto read = [](const clang::Decl* decl, std::string_view extension, auto& message) {
+            const auto identity = DeclDb::queryDeclIdentity(decl);
+            ASSERT_TRUE(std::holds_alternative<Hash>(identity));
+            ParserTypes::DeclarationMetadata metadata;
+            std::get<Hash>(identity).putProtoHash(metadata.mutable_decl_id());
+            std::ifstream input{outputPath(metadata, extension), std::ios::binary};
+            ASSERT_TRUE(message.ParseFromIstream(&input));
+        };
+        ParserTypes::TLRecordDeclaration record;
+        ASSERT_NO_FATAL_FAILURE(read(local.front(), "record.bin", record));
+        ASSERT_EQ(record.fields_size(), 6);
+        expectVersioned(record.fields(0).type_ref().type_ref().header(), "../project-vendor/vendor.hpp");
+        expectVersioned(record.fields(1).type_ref().type_ref().header(), "../project-vendor/vendor.hpp");
+        expectVersioned(record.fields(2).type_ref().type_ref().header(), "./platform.hpp");
+        expectVersioned(record.fields(3).type_ref().type_ref().header(), "../project-vendor/vendor.hpp");
+        EXPECT_EQ(record.fields(4).name(), "includedField");
+        EXPECT_TRUE(record.fields(5).type_ref().has_anon_record());
+
+        const auto globals = declarations<clang::VarDecl>(scope, "localGlobal");
+        ASSERT_EQ(globals.size(), 1u);
+        ParserTypes::TLGlobalVariableDeclaration global;
+        ASSERT_NO_FATAL_FAILURE(read(globals.front(), "var.bin", global));
+        expectVersioned(global.type_ref().type_ref().header(), "../project-vendor/vendor.hpp");
+
+        const auto kind = declarations<clang::EnumDecl>(local.front(), "Kind");
+        ASSERT_EQ(kind.size(), 1u);
+        ParserTypes::TLEnumDeclaration enumeration;
+        ASSERT_NO_FATAL_FAILURE(read(kind.front(), "enum.bin", enumeration));
+        ASSERT_EQ(enumeration.enumerators_size(), 2);
+        EXPECT_EQ(enumeration.enumerators(1).name(), "IncludedValue");
     }
 
     TEST_F(DeclDbTest, FunctionLocalDeclarationsAndClassMembersDoNotProduceTopLevelFiles) {

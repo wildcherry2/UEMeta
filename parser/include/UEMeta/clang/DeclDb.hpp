@@ -10,10 +10,14 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 
+namespace clang { class PreprocessingRecord; }
+
 namespace UEMeta {
     class DeclDb final {
     public:
         using QueryResult = std::variant<Hash, uint64_t, bool, llvm::StringRef, std::monostate>;
+
+        static void setPreprocessingRecord(clang::PreprocessingRecord* record);
 
         // DeclWrappers call this to bind themselves to a Hash globally.
         // Redeclarations share one identity through their canonical declaration; each registered node is marked visited.
@@ -21,7 +25,7 @@ namespace UEMeta {
         static void addDeclIdentity(const clang::Decl* decl, const Hash& hash);
 
         // returns Hash if the decl is mapped to a full declaration with that identity Hash,
-        // string if it's from a system or std:: header,
+        // string if it's from a system or std:: header or outside the configured whitelist,
         // uint64_t if the decl otherwise has a forward declaration, then this is the occurrence index of the latest forward declaration,
         // or false if it's not mapped to anything
         // monostate is returned on exception
@@ -42,10 +46,10 @@ namespace UEMeta {
         // This includes explicitly requested instantiations, which are not explicit specializations.
         // Member enums instantiated from class templates likewise use their source enum declaration.
         // A registered instantiation hash is ignored, even when its source declaration is unknown.
-        // If Clang has not selected a pattern for a generated specialization use, return false.
+        // If Clang has not selected a pattern, an excluded primary template can still supply a header reference.
         // These are read-only lookups: no definition is instantiated or serialized here.
         //
-        // Returns Hash for a known serialized declaration, string for a system/std header,
+        // Returns Hash for a known serialized declaration, string for an external header,
         // uint64_t for the latest forward occurrence, or monostate on exception.
         // If no declaration result is known, returns true for builtin/dependent/template-parameter
         // types, otherwise false. Dependent records with known identities return their identities.

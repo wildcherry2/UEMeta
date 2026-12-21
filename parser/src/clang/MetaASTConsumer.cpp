@@ -5,14 +5,17 @@
 #include <utility>
 
 #include <clang/AST/ASTContext.h>
+#include <clang/Lex/Preprocessor.h>
+#include <llvm/ADT/ScopeExit.h>
 
 #include "UEMeta/Cli.hpp"
 #include "UEMeta/clang/DeclDb.hpp"
 #include "UEMeta/clang/MangleDb.hpp"
 #include "UEMeta/clang/ReflectionDb.hpp"
 
-UEMeta::MetaASTConsumer::MetaASTConsumer(std::string tu_name) :
-    tu_name(std::move(tu_name)), parse_logger(fmtquill::format("Parsing TU {}...", this->tu_name)) {}
+UEMeta::MetaASTConsumer::MetaASTConsumer(std::string tu_name, clang::Preprocessor& preprocessor) :
+    tu_name(std::move(tu_name)), parse_logger(fmtquill::format("Parsing TU {}...", this->tu_name)),
+    preprocessor(preprocessor) {}
 
 bool UEMeta::MetaASTConsumer::shouldVisitTemplateInstantiations() const { return true; }
 
@@ -58,6 +61,8 @@ void UEMeta::MetaASTConsumer::HandleTranslationUnit(clang::ASTContext& context) 
     UEM_INFO("Starting AST traversal...");
     HeartbeatLogger traverse_logger("Traversing AST...");
     traverse_logger.start();
+    DeclDb::setPreprocessingRecord(preprocessor.getPreprocessingRecord());
+    const auto clear_record = llvm::make_scope_exit([] { DeclDb::setPreprocessingRecord(nullptr); });
     const bool traversed = TraverseDecl(context.getTranslationUnitDecl());
     traverse_logger.stop();
     if (traversed) {

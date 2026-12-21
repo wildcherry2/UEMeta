@@ -52,6 +52,8 @@ namespace UEMeta::Testing {
             return context;
         }
 
+        clang::Preprocessor& getLastPreprocessor() { return asts.back()->getPreprocessor(); }
+
         static std::filesystem::path outputPath(const ParserTypes::DeclarationMetadata& metadata, std::string_view extension) {
             return Config::getConfig().getOutputDirectory().getUnderlyingPath() /
                    (std::to_string(metadata.decl_id().a()) + "-" + std::to_string(metadata.decl_id().b()) + "." + std::string{extension});

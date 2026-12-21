@@ -80,7 +80,8 @@ UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(Par
 
         // Use DeclDb's unwrapped type to embed unnamed definitions in the variable's arena.
         if (auto* tag = underlying.isNull() ? nullptr : underlying->getAsTagDecl();
-            tag && !tag->hasNameForLinkage() && tag->isEmbeddedInDeclarator() && !tag->isFreeStanding()) {
+            tag && !tag->hasNameForLinkage() && tag->isEmbeddedInDeclarator() && !tag->isFreeStanding() &&
+            !std::holds_alternative<llvm::StringRef>(type_query)) {
             if (auto* record = llvm::dyn_cast_or_null<clang::RecordDecl>(tag->getDefinition())) {
                 DeclDb::addDeclarationAsVisited(record);
             const auto  result = RecordDeclWrapper(record, arena, getTemplateContext()).toIntermediateRepresentation();

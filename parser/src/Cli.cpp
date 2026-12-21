@@ -137,6 +137,11 @@ const UEMeta::StablePath& UEMeta::Config::getOutputDirectory() const {
     return output_directory;
 }
 
+const UEMeta::StablePath& UEMeta::Config::getWhitelistSubpath() const {
+    assertInitialized();
+    return whitelist_subpath;
+}
+
 const std::string& UEMeta::Config::getVersion() const {
     assertInitialized();
     return version;
@@ -225,6 +230,12 @@ UEMeta::Config::InitializationResult UEMeta::Config::initialize(int argc, char**
     main_app.add_flag("--sync", cfg.sync_serialization, SYNC_HELP)
         ->default_val(false);
     main_app.add_option("-l,--log", cfg.log, LOG_HELP);
+    main_app.add_option("--whitelist-subpath", cfg.whitelist_subpath,
+                        "Serialize declarations under this absolute directory. Types outside it are referenced by header.")
+        ->check(CLI::ExistingDirectory)
+        ->check([](const std::string& value) -> std::string {
+            return std::filesystem::path(value).is_absolute() ? "" : "Path must be absolute";
+        });
     main_app.add_option("--version", cfg.version)
         ->required();
 

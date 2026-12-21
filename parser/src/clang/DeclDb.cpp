@@ -1,5 +1,6 @@
 #include "UEMeta/clang/DeclDb.hpp"
 
+#include "UEMeta/Cli.hpp"
 #include "CLI/ConfigFwd.hpp"
 #include "UEMeta/clang/wrappers/EnumDeclWrapper.hpp"
 #include "UEMeta/clang/wrappers/FunctionDeclWrapper.hpp"
@@ -10,7 +11,10 @@
 #include "UEMeta/clang/wrappers/VarDeclWrapper.hpp"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Type.h"
+#include "clang/Basic/FileManager.h"
+#include "clang/Lex/PreprocessingRecord.h"
 #include "google/protobuf/util/json_util.h"
+#include "llvm/Support/Path.h"
 
 llvm::DenseMap<const clang::Decl*, UEMeta::Hash>                UEMeta::DeclDb::decl_to_identity_map;
 absl::flat_hash_map<UEMeta::Hash, const clang::Decl*>           UEMeta::DeclDb::identity_to_decl_map;
@@ -19,10 +23,16 @@ llvm::DenseSet<const clang::Decl*>                              UEMeta::DeclDb::
 
 namespace {
     llvm::DenseMap<const clang::Decl*, UEMeta::TemplateContext> deferred_template_contexts;
+    clang::PreprocessingRecord* preprocessing_record = nullptr;
 }
 
 static bool isDeclInFunctionOrMethod(const clang::Decl* decl);
 static bool isDeclInSystemOrStdHeader(const clang::Decl* decl);
+static bool isOutsideWhitelist(const clang::Decl* decl);
+
+static bool isExternalDecl(const clang::Decl* decl) {
+    return isDeclInSystemOrStdHeader(decl) || isOutsideWhitelist(decl);
+}
 
 template <UEMeta::TagDeclDerived T>
 static bool isTagAnonymousAndEmbedded(const T* decl) {
@@ -66,6 +76,52 @@ void UEMeta::DeclDb::deferTemplateContext(const clang::Decl* decl, const Templat
     deferred_template_contexts.try_emplace(decl, enclosing);
 }
 
+void UEMeta::DeclDb::setPreprocessingRecord(clang::PreprocessingRecord* record) {
+    preprocessing_record = record;
+}
+
+static llvm::StringRef getIncludePath(const clang::SourceManager& sm, clang::FileID file_id) {
+    const auto loc = sm.getExpansionLoc(sm.getIncludeLoc(file_id));
+    if (loc.isInvalid())
+        return {};
+
+    const auto [including_file, offset] = sm.getDecomposedLoc(loc);
+    if (!sm.getFileEntryRefForID(including_file))
+        return {};
+    const auto buffer = sm.getBufferDataOrNone(including_file);
+    if (buffer) {
+        const auto text = buffer->substr(offset);
+        if (text.starts_with('"') || text.starts_with('<')) {
+            const auto close = text.front() == '"' ? '"' : '>';
+            const auto line = text.drop_front().take_until([](char ch) { return ch == '\r' || ch == '\n'; });
+            if (const auto end = line.find(close); end != llvm::StringRef::npos)
+                return line.take_front(end);
+        }
+    }
+
+    // At a macro expansion the source contains the macro invocation. Clang records the resolved spelling.
+    if (preprocessing_record) {
+        auto start = loc;
+        if (buffer) {
+            // A function-like macro can put the include location at its closing parenthesis.
+            auto before = buffer->take_front(offset);
+            auto newline = before.find_last_of("\r\n");
+            while (newline != llvm::StringRef::npos && before.take_front(newline).rtrim(" \t\r").ends_with('\\')) {
+                before = before.take_front(newline).rtrim("\r");
+                newline = before.find_last_of("\r\n");
+            }
+            const auto line_offset = newline == llvm::StringRef::npos ? 0 : static_cast<int>(newline + 1);
+            start = sm.getLocForStartOfFile(including_file).getLocWithOffset(line_offset);
+        }
+        for (auto* entity : preprocessing_record->getPreprocessedEntitiesInRange({start, loc})) {
+            if (const auto* include = llvm::dyn_cast_or_null<clang::InclusionDirective>(entity);
+                include && sm.getFileID(include->getSourceRange().getBegin()) == including_file)
+                return include->getFileName();
+        }
+    }
+    return {};
+}
+
 void UEMeta::DeclDb::addDeclIdentity(const clang::Decl* decl, const Hash& hash) {
     if (!decl)
         throw DeclException(decl, "Can't addDeclIdentity with null Decl pointer!");
@@ -101,12 +157,16 @@ UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryDeclIdentity(const clang::Decl*
             return decl_hash_it->second;
         }
 
-        const auto& sm = decl->getASTContext().getSourceManager();
-        if (const auto loc = sm.getSpellingLoc(decl->getLocation());
-            decl->isInStdNamespace() || sm.isInSystemHeader(loc) || sm.isInSystemMacro(loc)) {
-            auto file = sm.getFileEntryRefForID(sm.getFileID(loc));
+        const bool is_system = isDeclInSystemOrStdHeader(decl);
+        if (is_system || isOutsideWhitelist(decl)) {
+            const auto& sm = decl->getASTContext().getSourceManager();
+            const auto loc = is_system ? sm.getSpellingLoc(decl->getLocation()) : sm.getExpansionLoc(decl->getLocation());
+            const auto file_id = sm.getFileID(loc);
+            const auto file = sm.getFileEntryRefForID(file_id);
             if (!file)
                 return false;
+            if (const auto include = getIncludePath(sm, file_id); !include.empty())
+                return include;
             return llvm::sys::path::filename(file->getName());
         }
 
@@ -168,7 +228,10 @@ UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryType(clang::QualType type, clan
                     specialization && !llvm::isa<clang::ClassTemplatePartialSpecializationDecl>(specialization) &&
                     specialization->getSpecializationKind() != clang::TSK_ExplicitSpecialization) {
                     // A use such as Box<int>* can exist before Clang selects an instantiation
-                    // pattern. Do not guess a primary/partial or query the generated placeholder.
+                    // pattern. Use the primary's header if the whitelist excludes it.
+                    const auto* primary = specialization->getSpecializedTemplate()->getTemplatedDecl()->getDefinitionOrSelf();
+                    if (isOutsideWhitelist(primary))
+                        return queryDeclIdentity(primary);
                     return false;
                 }
             }
@@ -195,6 +258,31 @@ UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryType(clang::QualType type, clan
     }
 }
 
+static bool isOutsideWhitelist(const clang::Decl* decl) {
+    if (!decl)
+        return false;
+    const auto& root = UEMeta::Config::getConfig().getWhitelistSubpath();
+    if (root.isEmptyPath())
+        return false;
+
+    const auto& sm = decl->getASTContext().getSourceManager();
+    const auto file = sm.getFileEntryRefForID(sm.getFileID(sm.getExpansionLoc(decl->getLocation())));
+    if (!file)
+        return true;
+
+    const auto real_path = file->getFileEntry().tryGetRealPathName();
+    llvm::SmallString<256> source{real_path.empty() ? file->getName() : real_path};
+    sm.getFileManager().makeAbsolutePath(source, /*Canonicalize=*/true);
+
+    // Include the directory separator so sibling directory names cannot match.
+    auto prefix = root.getUnderlyingPath().u8string();
+    constexpr auto separator = static_cast<char8_t>(std::filesystem::path::preferred_separator);
+    if (prefix.back() != separator)
+        prefix.push_back(separator);
+    const llvm::StringRef directory{reinterpret_cast<const char*>(prefix.data()), prefix.size()};
+    return !llvm::sys::path::replace_path_prefix(source, directory, {});
+}
+
 void UEMeta::DeclDb::serializeIfNeeded(clang::EnumDecl* decl) {
     try {
         if (!decl)
@@ -202,7 +290,7 @@ void UEMeta::DeclDb::serializeIfNeeded(clang::EnumDecl* decl) {
         if (visited_decls.contains(decl))
             return;
         visited_decls.insert(decl);
-        if (isDeclInSystemOrStdHeader(decl))
+        if (isExternalDecl(decl))
             return;
         if (isImplicitSpec(decl))
             return;
@@ -237,9 +325,9 @@ void UEMeta::DeclDb::serializeIfNeeded(clang::VarDecl* decl) {
         if (visited_decls.contains(decl))
             return;
         visited_decls.insert(decl);
-        if (isDeclInSystemOrStdHeader(decl))
+        if (isExternalDecl(decl))
             return;
-        if (isDeclInSystemOrStdHeader(decl->getTemplateInstantiationPattern()))
+        if (isExternalDecl(decl->getTemplateInstantiationPattern()))
             return;
         if (decl->isLocalVarDeclOrParm())
             return;
@@ -277,14 +365,14 @@ void UEMeta::DeclDb::serializeIfNeeded(clang::RecordDecl* decl) {
         if (!decl || visited_decls.contains(decl))
             return;
         visited_decls.insert(decl);
-        if (decl->isImplicit() || isDeclInSystemOrStdHeader(decl) || isDeclInFunctionOrMethod(decl))
+        if (decl->isImplicit() || isExternalDecl(decl) || isDeclInFunctionOrMethod(decl))
             return;
         if (isTagAnonymousAndEmbedded(decl))
             return;
 
         // Implicit instantiations never produce top-level metadata.
         if (const auto* cxx = llvm::dyn_cast<clang::CXXRecordDecl>(decl)) {
-            if (isDeclInSystemOrStdHeader(cxx->getTemplateInstantiationPattern()))
+            if (isExternalDecl(cxx->getTemplateInstantiationPattern()))
                 return;
             if (isImplicitSpec(cxx))
                 return;
@@ -319,9 +407,9 @@ void UEMeta::DeclDb::serializeIfNeeded(clang::FunctionDecl* decl) {
         if (visited_decls.contains(decl))
             return;
         visited_decls.insert(decl); //todo make above a oneliner with return value
-        if (isDeclInSystemOrStdHeader(decl))
+        if (isExternalDecl(decl))
             return;
-        if (isDeclInSystemOrStdHeader(decl->getTemplateInstantiationPattern()))
+        if (isExternalDecl(decl->getTemplateInstantiationPattern()))
             return;
         if (decl->isCXXClassMember())
             return;
@@ -364,6 +452,8 @@ void UEMeta::DeclDb::addForwardDeclaration(clang::Decl* for_decl) {
         !(variable && variable->isThisDeclarationADefinition() == clang::VarDecl::Definition)) {
         throw DeclException(for_decl, "Failed to addForwardDeclaration because the declaration is not a record, enum, function or variable definition!");
     }
+    if (isOutsideWhitelist(for_decl))
+        return;
     if (const auto other_decls = decl_to_forward_decl_occurrence_map.find(for_decl); other_decls != decl_to_forward_decl_occurrence_map.end()) {
         other_decls->second.emplace_back(allocateDeclOccurrence());
     }

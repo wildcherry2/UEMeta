@@ -8,13 +8,15 @@
 
 #include "UEMeta/utility/HeartbeatLogger.hpp"
 
+namespace clang { class Preprocessor; }
+
 namespace UEMeta {
     /**
      * @brief Traverses a translation unit and forwards visited declarations to DeclDb.
      */
     class MetaASTConsumer : public clang::ASTConsumer, public clang::RecursiveASTVisitor<MetaASTConsumer> {
     public:
-        explicit MetaASTConsumer(std::string tu_name);
+        MetaASTConsumer(std::string tu_name, clang::Preprocessor& preprocessor);
 
         [[nodiscard]] bool shouldVisitTemplateInstantiations() const;
 
@@ -38,5 +40,6 @@ namespace UEMeta {
     private:
         std::string     tu_name;
         HeartbeatLogger parse_logger;
+        clang::Preprocessor& preprocessor;
     };
 } // namespace UEMeta
