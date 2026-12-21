@@ -25,16 +25,21 @@ class HashableFunctionLocation(HashableId):
     def __init__(self, location: FunctionLocations.FunctionLocation):
         super().__init__(location.decl_id)
         self.location = location
-        self._seen_aobs: set[tuple[int, int, bool, bool]] = set()
+        self._aobs_by_range: dict[tuple[int, int, bool], FunctionLocations.FunctionLocation.AOB] = {}
 
     def add_aob(self, aob: FunctionLocations.FunctionLocation.AOB, *, is_inlined: bool, is_c2: bool) -> None:
-        key = (aob.ip, len(aob.raw), is_inlined, is_c2)
-        if key in self._seen_aobs:
+        key = (aob.ip, len(aob.raw), is_inlined)
+        stored_aob = self._aobs_by_range.get(key)
+        if stored_aob is not None:
+            # C1 takes precedence when both constructor names resolve to this range.
+            if not is_c2:
+                stored_aob.ClearField("is_special_constructor")
             return
+
         stored_aob = self.location.aobs.add()
         stored_aob.CopyFrom(aob)
         if is_inlined:
             stored_aob.is_inlined = True
         if is_c2:
             stored_aob.is_special_constructor = True
-        self._seen_aobs.add(key)
+        self._aobs_by_range[key] = stored_aob

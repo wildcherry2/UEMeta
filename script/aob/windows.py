@@ -1,5 +1,4 @@
 import logging
-from collections import defaultdict
 from mmap import ACCESS_READ, mmap
 from pathlib import Path
 
@@ -7,19 +6,13 @@ from lief import PE
 from purepdb import PDB
 
 from proto.TopLevel_pb2 import FunctionLocations, MangledNames
-from utility.hashable import HashableFunctionLocation, HashableId
 
-from .masking import MaskType, generate_patterns
-
-
-_NO_OPERANDS = MaskType.NO_IMM | MaskType.NO_MEM_DSP
-_NO_EMBEDDED_OPERANDS = _NO_OPERANDS | MaskType.NO_ENCODED_OPERAND
-_PATTERN_MASKS = {MaskType.NO_IMM, _NO_OPERANDS, _NO_EMBEDDED_OPERANDS}
+from .common import LocationTargets, index_locations, make_aob
 
 
 def resolve_aobs(mangled_names: MangledNames, debug_symbol_path: Path, binary_path: Path) -> FunctionLocations:
     locations = FunctionLocations()
-    mangle_map = _index_locations(mangled_names, locations)
+    mangle_map = index_locations(mangled_names, locations)
     if not mangle_map:
         return locations
 
@@ -38,28 +31,8 @@ def resolve_aobs(mangled_names: MangledNames, debug_symbol_path: Path, binary_pa
     return locations
 
 
-def _index_locations(mangled_names: MangledNames,
-                     locations: FunctionLocations) -> dict[str, set[tuple[HashableFunctionLocation, bool]]]:
-    mangle_map: dict[str, set[tuple[HashableFunctionLocation, bool]]] = defaultdict(set)
-    by_id: dict[HashableId, HashableFunctionLocation] = {}
-    for target in mangled_names.mangled_names:
-        if not target.mangled_name and not target.mangled_c2:
-            continue
-        decl_id = HashableId(target.decl_id)
-        location = by_id.get(decl_id)
-        if location is None:
-            message = locations.function_locations.add()
-            message.decl_id.CopyFrom(target.decl_id)
-            location = by_id[decl_id] = HashableFunctionLocation(message)
-        if target.mangled_name:
-            mangle_map[target.mangled_name].add((location, False))
-        if target.mangled_c2:
-            mangle_map[target.mangled_c2].add((location, True))
-    return mangle_map
-
-
 def _fill_locations(pdb: PDB, pe: PE.Binary, image: mmap,
-                    mangle_map: dict[str, set[tuple[HashableFunctionLocation, bool]]]) -> None:
+                    mangle_map: dict[str, LocationTargets]) -> None:
     for function in pdb.functions():
         if function.source != "proc" or function.rva is None or not function.code_size:
             continue
@@ -99,13 +72,5 @@ def _range_aob(image: mmap, pe: PE.Binary, rva: int, size: int) -> FunctionLocat
     if (section.virtual_address <= rva and
         rva + size <= section.virtual_address + raw_size and
         end <= min(len(image), section.pointerto_raw_data + raw_size)):
-        raw = image[start:end]
-        patterns = generate_patterns(raw, rva, _PATTERN_MASKS)
-        return FunctionLocations.FunctionLocation.AOB(
-            raw=raw,
-            ip=rva,
-            no_immediates=patterns[MaskType.NO_IMM] or "",
-            no_operands=patterns[_NO_OPERANDS] or "",
-            no_embedded_operands=patterns[_NO_EMBEDDED_OPERANDS] or "",
-        )
+        return make_aob(image[start:end], rva)
     return None

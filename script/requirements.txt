@@ -5,3 +5,4 @@ python-on-whales~=0.81.0
 purepdb~=0.6.0
 iced-x86~=1.22.0
 lief~=1.0.0
+pyelftools~=0.33

@@ -417,7 +417,8 @@ message FunctionLocations {
       // AOB scan pattern with magic numbers, memory displacement operands, and operands embedded as opcode prefixes (like registers) replaced by wildcards
       string no_embedded_operands = 5;
       optional bool is_inlined = 6;
-      // for constructors from a clang parse, this is true if the aob is for a C2 constructor
+      // for constructors from a linux parse, this is true if the aob is for a C2 constructor
+      // if this is the only constructor, it should be treated as the primary constructor
       optional bool is_special_constructor = 7;
     }
     // constructors may have multiple AOBs, one for each constructor variant (C1, C2, etc.)

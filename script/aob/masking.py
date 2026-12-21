@@ -1,5 +1,3 @@
-# This part is still an AI prototype
-
 """Generate array-of-bytes (AOB) patterns from 64-bit x86 instructions.
 
 The usual byte order is prefixes, opcode, ModR/M, SIB, displacement, then
