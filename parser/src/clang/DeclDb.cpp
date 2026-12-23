@@ -1,5 +1,8 @@
 #include "UEMeta/clang/DeclDb.hpp"
 
+#include <utility>
+#include <vector>
+
 #include "UEMeta/Cli.hpp"
 #include "CLI/ConfigFwd.hpp"
 #include "UEMeta/clang/wrappers/EnumDeclWrapper.hpp"
@@ -10,10 +13,13 @@
 #include "UEMeta/utility/Serializer.hpp"
 #include "UEMeta/clang/wrappers/VarDeclWrapper.hpp"
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/QualTypeNames.h"
 #include "clang/AST/Type.h"
 #include "clang/Basic/FileManager.h"
 #include "clang/Lex/PreprocessingRecord.h"
+#include "clang/Sema/Sema.h"
 #include "google/protobuf/util/json_util.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/Path.h"
 
 llvm::DenseMap<const clang::Decl*, UEMeta::Hash>                UEMeta::DeclDb::decl_to_identity_map;
@@ -24,6 +30,7 @@ llvm::DenseSet<const clang::Decl*>                              UEMeta::DeclDb::
 namespace {
     llvm::DenseMap<const clang::Decl*, UEMeta::TemplateContext> deferred_template_contexts;
     clang::PreprocessingRecord* preprocessing_record = nullptr;
+    std::vector<clang::QualType> pending_types;
 }
 
 static bool isDeclInFunctionOrMethod(const clang::Decl* decl);
@@ -141,10 +148,12 @@ void UEMeta::DeclDb::addDeclIdentity(const clang::Decl* decl, const Hash& hash) 
     visited_decls.insert(decl);
 }
 
-UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryDeclIdentity(const clang::Decl* decl) {
+void UEMeta::DeclDb::queryDeclIdentityFields(const clang::Decl* decl, ParserTypes::TypeRef& ref) {
     try {
-        if (!decl)
-            return false;
+        if (!decl) {
+            ref.set_is_unknown(true);
+            return;
+        }
         if (const auto* function = llvm::dyn_cast<clang::FunctionDecl>(decl)) {
             if (const auto* definition = function->getDefinition())
                 decl = definition;
@@ -154,7 +163,8 @@ UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryDeclIdentity(const clang::Decl*
                 decl = definition;
         }
         if (const auto decl_hash_it = decl_to_identity_map.find(decl->getCanonicalDecl()); decl_hash_it != decl_to_identity_map.end()) {
-            return decl_hash_it->second;
+            decl_hash_it->second.putProtoHash(ref.mutable_decl_id());
+            return;
         }
 
         const bool is_system = isDeclInSystemOrStdHeader(decl);
@@ -162,22 +172,24 @@ UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryDeclIdentity(const clang::Decl*
             const auto& sm = decl->getASTContext().getSourceManager();
             const auto loc = is_system ? sm.getSpellingLoc(decl->getLocation()) : sm.getExpansionLoc(decl->getLocation());
             const auto file_id = sm.getFileID(loc);
-            const auto file = sm.getFileEntryRefForID(file_id);
-            if (!file)
-                return false;
-            if (const auto include = getIncludePath(sm, file_id); !include.empty())
-                return include;
-            return llvm::sys::path::filename(file->getName());
+            if (const auto file = sm.getFileEntryRefForID(file_id)) {
+                const auto include = getIncludePath(sm, file_id);
+                const auto header = include.empty() ? llvm::sys::path::filename(file->getName()) : include;
+                ref.set_header(header.data(), header.size());
+            }
+            else {
+                ref.set_is_unknown(true);
+            }
+            return;
         }
 
-        if (const auto fwd_hash_it = decl_to_forward_decl_occurrence_map.find(decl); fwd_hash_it != decl_to_forward_decl_occurrence_map.end()) {
-            return fwd_hash_it->second.back();
-        }
-
-        return false;
+        if (const auto fwd = decl_to_forward_decl_occurrence_map.find(decl); fwd != decl_to_forward_decl_occurrence_map.end())
+            ref.set_forward_decl_index(fwd->second.back());
+        else
+            ref.set_is_unknown(true);
     }
     catch (...) {
-        return std::monostate{};
+        ref.clear_id();
     }
 }
 
@@ -190,14 +202,16 @@ const clang::Decl* UEMeta::DeclDb::queryDecl(const Hash& hash) {
     return decl_it->second;
 }
 
-UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryType(clang::QualType type, clang::QualType* unwrapped_type) {
+void UEMeta::DeclDb::queryTypeIdentity(clang::QualType type, ParserTypes::TypeRef& ref, clang::QualType* unwrapped_type) {
     if (unwrapped_type)
         *unwrapped_type = {};
     try {
         // Resolve aliases, then strip structural layers that have no declaration identity.
         // Callers keep the original QualType for spelling; only this lookup peels Node*[N] to Node.
-        if (type.isNull())
-            return false;
+        if (type.isNull()) {
+            ref.set_is_unknown(true);
+            return;
+        }
         type = type.getCanonicalType();
         while (true) {
             if (type->isPointerType() || type->isReferenceType()) {
@@ -216,6 +230,7 @@ UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryType(clang::QualType type, clan
         // a reference target, even if it happens to have a registered hash. Clang's tag
         // conversion already prefers the definition, matching the forward-occurrence keys.
         if (const auto* target = type->getAsTagDecl()) {
+            const auto* specialization = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(target);
             if (const auto* record = llvm::dyn_cast<clang::CXXRecordDecl>(target)) {
                 // The pattern is the primary record or selected partial specialization, not
                 // necessarily the primary. Written primary/partial/explicit specializations
@@ -224,15 +239,18 @@ UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryType(clang::QualType type, clan
                 if (const auto* pattern = record->getTemplateInstantiationPattern()) {
                     target = pattern->getDefinitionOrSelf();
                 }
-                else if (const auto* specialization = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
-                    specialization && !llvm::isa<clang::ClassTemplatePartialSpecializationDecl>(specialization) &&
-                    specialization->getSpecializationKind() != clang::TSK_ExplicitSpecialization) {
-                    // A use such as Box<int>* can exist before Clang selects an instantiation
-                    // pattern. Use the primary's header if the whitelist excludes it.
+                else if (specialization && !llvm::isa<clang::ClassTemplatePartialSpecializationDecl>(specialization) &&
+                         specialization->getSpecializationKind() == clang::TSK_Undeclared) {
                     const auto* primary = specialization->getSpecializedTemplate()->getTemplatedDecl()->getDefinitionOrSelf();
-                    if (isOutsideWhitelist(primary))
-                        return queryDeclIdentity(primary);
-                    return false;
+                    if (isExternalDecl(primary)) {
+                        queryDeclIdentityFields(primary, ref);
+                        return;
+                    }
+                    if (specialization->isInvalidDecl()) {
+                        ref.set_is_unknown(true);
+                        return;
+                    }
+                    target = nullptr;
                 }
             }
             else if (const auto* enumeration = llvm::dyn_cast<clang::EnumDecl>(target)) {
@@ -242,20 +260,132 @@ UEMeta::DeclDb::QueryResult UEMeta::DeclDb::queryType(clang::QualType type, clan
                 }
             }
 
-            // Preserve the selected declaration's hash, forward occurrence, header or error.
-            // An unknown selected pattern must not fall back to its generated instantiation.
-            const QueryResult result = queryDeclIdentity(target);
-            if (const bool* known = std::get_if<bool>(&result); !known || *known)
-                return result;
+            queryDeclIdentityFields(target, ref);
+            if (!ref.is_unknown())
+                return;
+
+            // The pattern may be unselected or its declaration may occur later in the walk.
+            if (specialization && target != specialization && !type->isDependentType()) {
+                ref.set_late_decl_index(pending_types.size());
+                pending_types.push_back(type);
+                return;
+            }
         }
 
         // Classify types without a known declaration only after identity lookup, so dependent
         // record identities are not hidden by the generic builtin/template marker.
-        return type->isBuiltinType() || type->isDependentType() || type->isTemplateTypeParmType();
+        if (type->isBuiltinType() || type->isDependentType() || type->isTemplateTypeParmType())
+            ref.set_is_builtin_or_template(true);
+        else
+            ref.set_is_unknown(true);
     }
     catch (...) {
-        return std::monostate{};
+        ref.clear_id();
     }
+}
+
+static bool putVersionedIdentity(const ParserTypes::TypeRef& identity, ParserTypes::VersionedTypeRef& ref) {
+    ref.clear_decl_id();
+    ref.clear_forward_decl_index();
+    ref.clear_header();
+    ref.clear_is_builtin_or_template();
+    ref.clear_is_unknown();
+    ref.clear_late_decl_index();
+
+    using ParserTypes::TypeRef;
+    switch (identity.id_case()) {
+        case TypeRef::kDeclId: {
+            auto* version = ref.mutable_decl_id()->add_versions();
+            version->add_source_versions(UEMeta::Config::getConfig().getVersion());
+            *version->mutable_value() = identity.decl_id();
+            break;
+        }
+        case TypeRef::kForwardDeclIndex:
+            UEMeta::setVersioned(ref.mutable_forward_decl_index(), identity.forward_decl_index());
+            break;
+        case TypeRef::kHeader:
+            UEMeta::setVersionedString(ref.mutable_header(), identity.header());
+            break;
+        case TypeRef::kIsBuiltinOrTemplate:
+            UEMeta::setVersionedBool(ref.mutable_is_builtin_or_template(), identity.is_builtin_or_template());
+            break;
+        case TypeRef::kIsUnknown:
+            UEMeta::setVersionedBool(ref.mutable_is_unknown(), identity.is_unknown());
+            break;
+        case TypeRef::kLateDeclIndex:
+            UEMeta::setVersioned(ref.mutable_late_decl_index(), identity.late_decl_index());
+            break;
+        case TypeRef::ID_NOT_SET:
+            return false;
+    }
+    return true;
+}
+
+template <typename Ref>
+static void fillTypeName(clang::QualType type, const clang::ASTContext& context, Ref& ref) {
+    if (ref.has_type_name() || type.isNull())
+        return;
+
+    const auto policy = UEMeta::getPrintingPolicyForDependence(context, type->isInstantiationDependentType());
+    UEMeta::setVersionedString(ref.mutable_type_name(), clang::TypeName::getFullyQualifiedName(type, context, policy, true));
+}
+
+template <typename Ref>
+static void fillDeclName(const clang::Decl* decl, Ref& ref) {
+    if (ref.has_type_name())
+        return;
+
+    const auto* named = llvm::dyn_cast_or_null<clang::NamedDecl>(decl);
+    if (!named || !named->getDeclName())
+        return;
+
+    const auto& context = decl->getASTContext();
+    if (const auto* tag = llvm::dyn_cast<clang::TagDecl>(named)) {
+        fillTypeName(context.getCanonicalTagType(tag), context, ref);
+        return;
+    }
+
+    std::string name;
+    llvm::raw_string_ostream out(name);
+    named->printQualifiedName(out, context.getPrintingPolicy());
+    if (!name.empty())
+        UEMeta::setVersionedString(ref.mutable_type_name(), name);
+}
+
+bool UEMeta::DeclDb::queryDeclIdentity(const clang::Decl* decl, ParserTypes::TypeRef& ref) {
+    queryDeclIdentityFields(decl, ref);
+    if (ref.id_case() == ParserTypes::TypeRef::ID_NOT_SET)
+        return false;
+    fillDeclName(decl, ref);
+    return true;
+}
+
+bool UEMeta::DeclDb::queryDeclIdentity(const clang::Decl* decl, ParserTypes::VersionedTypeRef& ref) {
+    ParserTypes::TypeRef identity;
+    queryDeclIdentityFields(decl, identity);
+    if (!putVersionedIdentity(identity, ref))
+        return false;
+    fillDeclName(decl, ref);
+    return true;
+}
+
+bool UEMeta::DeclDb::queryType(clang::QualType type, const clang::ASTContext& context, ParserTypes::TypeRef& ref,
+                              clang::QualType* unwrapped_type) {
+    queryTypeIdentity(type, ref, unwrapped_type);
+    if (ref.id_case() == ParserTypes::TypeRef::ID_NOT_SET)
+        return false;
+    fillTypeName(type, context, ref);
+    return true;
+}
+
+bool UEMeta::DeclDb::queryType(clang::QualType type, const clang::ASTContext& context, ParserTypes::VersionedTypeRef& ref,
+                              clang::QualType* unwrapped_type) {
+    ParserTypes::TypeRef identity;
+    queryTypeIdentity(type, identity, unwrapped_type);
+    if (!putVersionedIdentity(identity, ref))
+        return false;
+    fillTypeName(type, context, ref);
+    return true;
 }
 
 static bool isOutsideWhitelist(const clang::Decl* decl) {
@@ -507,7 +637,43 @@ void UEMeta::DeclDb::serializeForwardDeclarations() {
     }
 }
 
+void UEMeta::DeclDb::serializeLateDeclarations(clang::Sema* sema) {
+    const auto types = std::exchange(pending_types, {});
+    const auto arena = std::make_shared<google::protobuf::Arena>();
+    auto* p_msg = google::protobuf::Arena::Create<ParserTypes::LateDeclId>(arena.get());
+    for (const auto type : types) {
+        auto* p_id = p_msg->add_decl_ids();
+        const auto* specialization = llvm::cast<clang::ClassTemplateSpecializationDecl>(type->getAsCXXRecordDecl());
+        const auto* pattern = specialization->getTemplateInstantiationPattern();
+        if (sema && !pattern && !specialization->isInvalidDecl()) {
+            auto& diagnostics = sema->getDiagnostics();
+            const auto restore_diagnostics = llvm::scope_exit(
+                [&, suppressed = diagnostics.getSuppressAllDiagnostics()] { diagnostics.setSuppressAllDiagnostics(suppressed); });
+            diagnostics.setSuppressAllDiagnostics(true);
+            // Clang may select the source declaration before a class-body error.
+            sema->isCompleteType(specialization->getLocation(), type);
+            pattern = specialization->getTemplateInstantiationPattern();
+        }
+        if (pattern) {
+            ParserTypes::TypeRef result;
+            queryDeclIdentityFields(pattern->getDefinitionOrSelf(), result);
+            if (result.has_decl_id())
+                *p_id = result.decl_id();
+        }
+    }
+
+    if (Config::getConfig().getMode() == Config::Mode::Repl) {
+        std::string out;
+        Serializer::getSerializer().saveToString(p_msg, out);
+        std::cout << out << std::endl;
+    }
+
+    if (!Config::getConfig().getOutputDirectory().isEmptyPath())
+        Serializer::getSerializer().saveToFile(p_msg, arena);
+}
+
 void UEMeta::DeclDb::reset() {
+    pending_types.clear();
     deferred_template_contexts.clear();
     decl_to_identity_map.clear();
     decl_to_forward_decl_occurrence_map.clear();

@@ -144,9 +144,10 @@ namespace {
         }
 
         static void expectRegistered(clang::RecordDecl* declaration, const UEMeta::Hash& expected) {
-            const auto query = UEMeta::DeclDb::queryDeclIdentity(declaration);
-            ASSERT_TRUE(std::holds_alternative<UEMeta::Hash>(query));
-            EXPECT_EQ(std::get<UEMeta::Hash>(query), expected);
+            ParserTypes::TypeRef query;
+            UEMeta::DeclDb::queryDeclIdentity(declaration, query);
+            ASSERT_TRUE(query.has_decl_id());
+            expectId(query.decl_id(), expected);
             EXPECT_EQ(UEMeta::DeclDb::queryDecl(expected), declaration);
         }
 
@@ -357,8 +358,11 @@ namespace {
         const auto* leaf = serialize(records[2]);
         ASSERT_NE(leaf, nullptr);
         const UEMeta::Hash leaf_id{leaf->metadata().decl_id()};
-        EXPECT_EQ(UEMeta::DeclDb::queryDeclIdentity(records[0]), UEMeta::DeclDb::QueryResult{false});
-        EXPECT_EQ(UEMeta::DeclDb::queryDeclIdentity(records[1]), UEMeta::DeclDb::QueryResult{false});
+        ParserTypes::TypeRef ref;
+        UEMeta::DeclDb::queryDeclIdentity(records[0], ref);
+        EXPECT_TRUE(ref.is_unknown());
+        UEMeta::DeclDb::queryDeclIdentity(records[1], ref);
+        EXPECT_TRUE(ref.is_unknown());
 
         UEMeta::DeclDb::reset();
         ASSERT_NE(serialize(records[0]), nullptr);
@@ -829,7 +833,8 @@ namespace {
         *late.mutable_type_ref()  = fieldType(reference("::Outer::Later *", later_id));
         *expected.add_fields()    = late;
         auto unknown              = field("unknown", "::Outer::Missing *", 64, 128, 2);
-        *unknown.mutable_type_ref()->mutable_type_ref()->mutable_is_builtin_or_template() = boolean(false);
+        unknown.mutable_type_ref()->mutable_type_ref()->clear_is_builtin_or_template();
+        *unknown.mutable_type_ref()->mutable_type_ref()->mutable_is_unknown() = boolean(true);
         *expected.add_fields() = unknown;
         early                  = field("early", "::Outer::Mode", 32, 192, 3);
         early_type             = builtin("::Outer::Mode");
@@ -1012,7 +1017,9 @@ namespace {
                     EXPECT_NE(std::string_view{error.what()}.find("Virtual inheritance is not supported."), std::string_view::npos);
                 }
                 // Failed records must not become reference targets with partial metadata.
-                EXPECT_FALSE(std::holds_alternative<UEMeta::Hash>(UEMeta::DeclDb::queryDeclIdentity(records[index])));
+                ParserTypes::TypeRef ref;
+                UEMeta::DeclDb::queryDeclIdentity(records[index], ref);
+                EXPECT_FALSE(ref.has_decl_id());
             }
         }
     }
@@ -1026,7 +1033,7 @@ namespace {
         *expected.mutable_template_details()->add_parameters() = typeParameter("T");
         *expected.mutable_template_details()->add_parameters() = typeParameter("Bases", true);
         auto known                                             = builtin("::Known");
-        known.set_is_builtin_or_template(false);
+        known.set_is_unknown(true);
         *expected.add_bases() = base(known, ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, std::nullopt);
         *expected.add_bases() = base(builtin("type-parameter-0-0"), ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, std::nullopt, 1);
         *expected.add_bases() = base(builtin("type-parameter-0-1..."), ParserTypes::ACCESS_SPECIFIER_PUBLIC, false, std::nullopt, 2);
@@ -1060,7 +1067,8 @@ namespace {
         ASSERT_EQ(records.size(), 1u);
         auto expected = record("::Owner", 0, ParserTypes::RECORD_KIND_STRUCT, 1, 1);
         auto callback = field("callback", "::Owner::(lambda at wrapper_fixture.cpp:1:25)", 8, 0);
-        *callback.mutable_type_ref()->mutable_type_ref()->mutable_is_builtin_or_template() = boolean(false);
+        callback.mutable_type_ref()->mutable_type_ref()->clear_is_builtin_or_template();
+        *callback.mutable_type_ref()->mutable_type_ref()->mutable_is_unknown() = boolean(true);
         *expected.add_fields() = callback;
         expectProto(*serialize(records[0]), expected);
     }
@@ -1193,9 +1201,11 @@ namespace {
             *parameter->mutable_type() = builtin(type);
             expectProto(*serialize(specialization), expected);
             // Registering an instantiation must not redirect type references away from its source pattern.
-            const auto query = UEMeta::DeclDb::queryType(specialization->getASTContext().getCanonicalTagType(specialization));
-            ASSERT_TRUE(std::holds_alternative<UEMeta::Hash>(query));
-            EXPECT_EQ(std::get<UEMeta::Hash>(query), from_partial ? partial_id : primary_id);
+            ParserTypes::TypeRef query;
+            const auto& context = specialization->getASTContext();
+            UEMeta::DeclDb::queryType(context.getCanonicalTagType(specialization), context, query);
+            ASSERT_TRUE(query.has_decl_id());
+            expectId(query.decl_id(), from_partial ? partial_id : primary_id);
             ++count;
         }
         EXPECT_EQ(count, 4u);

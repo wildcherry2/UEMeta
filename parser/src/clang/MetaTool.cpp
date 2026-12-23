@@ -181,6 +181,8 @@ int UEMeta::MetaTool::runClangTool() {
     }
 
     MetaASTConsumer consumer(ast->getOriginalSourceFileName().str(), ast->getPreprocessor());
+    if (ast->hasSema())
+        consumer.InitializeSema(ast->getSema());
     consumer.Initialize(ast->getASTContext());
     consumer.HandleTranslationUnit(ast->getASTContext());
     return ast->getDiagnostics().hasErrorOccurred() ? 1 : 0;

@@ -53,6 +53,7 @@ namespace UEMeta::Testing {
         }
 
         clang::Preprocessor& getLastPreprocessor() { return asts.back()->getPreprocessor(); }
+        clang::Sema* getLastSema() { return asts.back()->hasSema() ? &asts.back()->getSema() : nullptr; }
 
         static std::filesystem::path outputPath(const ParserTypes::DeclarationMetadata& metadata, std::string_view extension) {
             return Config::getConfig().getOutputDirectory().getUnderlyingPath() /

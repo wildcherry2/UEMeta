@@ -67,6 +67,8 @@ void UEMeta::Repl::startLoop() {
 
         clang::ASTContext& ast_context = ast_unit->getASTContext();
         MetaASTConsumer consumer("repl.cpp", ast_unit->getPreprocessor());
+        if (ast_unit->hasSema())
+            consumer.InitializeSema(ast_unit->getSema());
         consumer.Initialize(ast_context);
         consumer.HandleTranslationUnit(ast_context);
 

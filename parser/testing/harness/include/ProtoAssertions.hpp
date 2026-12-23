@@ -61,6 +61,12 @@ namespace UEMeta::Testing {
             case ParserTypes::TypeRef::kIsBuiltinOrTemplate:
                 *message.mutable_is_builtin_or_template() = boolean(type.is_builtin_or_template());
                 break;
+            case ParserTypes::TypeRef::kIsUnknown:
+                *message.mutable_is_unknown() = boolean(type.is_unknown());
+                break;
+            case ParserTypes::TypeRef::kLateDeclIndex:
+                *message.mutable_late_decl_index() = versioned<ParserTypes::VersionedUint64>(type.late_decl_index());
+                break;
             case ParserTypes::TypeRef::ID_NOT_SET:
                 break;
         }

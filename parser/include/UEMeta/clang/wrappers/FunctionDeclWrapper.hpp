@@ -66,7 +66,7 @@ namespace UEMeta {
             }
 
             if (!llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(Super::decl)) {
-                putFunctionTypeRef(Super::decl->getReturnType(), p_msg->mutable_return_type());
+                Super::putTypeRef(Super::decl->getReturnType(), p_msg->mutable_return_type());
             }
 
             setVersioned(p_msg->mutable_storage_class(),
@@ -101,7 +101,7 @@ namespace UEMeta {
                     setVersionedString(p_parameter->mutable_name(), parameter->getNameAsString());
                 }
 
-                putFunctionTypeRef(parameter->getType(), p_parameter->mutable_type_ref());
+                Super::putTypeRef(parameter->getType(), p_parameter->mutable_type_ref());
 
                 if (parameter->hasDefaultArg() && !parameter->hasUnparsedDefaultArg()) {
                     if (const clang::Expr* default_argument = parameter->getDefaultArg()) {
@@ -188,12 +188,12 @@ namespace UEMeta {
 
             const clang::FunctionTemplateDecl* described_template = Super::decl->getDescribedFunctionTemplate();
             const clang::FunctionTemplateDecl* primary_template   = nullptr;
-            DeclDb::QueryResult                primary_template_id{false};
+            ParserTypes::TypeRef primary_template_id;
             if (!described_template) {
                 primary_template = Super::decl->getPrimaryTemplate();
                 // Member func_ids are owned by records and are not top-level DeclDb identities.
                 if (primary_template && !llvm::isa<clang::CXXMethodDecl>(Super::decl)) {
-                    primary_template_id = DeclDb::queryDeclIdentity(primary_template->getTemplatedDecl());
+                    DeclDb::queryDeclIdentity(primary_template->getTemplatedDecl(), primary_template_id);
                 }
             }
 
@@ -221,8 +221,8 @@ namespace UEMeta {
 
             if (primary_template) {
                 Hash primary_hash{};
-                if (const auto* registered = std::get_if<Hash>(&primary_template_id)) {
-                    primary_hash = *registered;
+                if (primary_template_id.has_decl_id()) {
+                    primary_hash = Hash{primary_template_id.decl_id()};
                 }
                 else {
                     // Keep the hash stable when the specialization is visited ahead of its primary.
@@ -241,15 +241,6 @@ namespace UEMeta {
             return Hash{hasher};
         }
 
-    private:
-        // Keep function/method type spelling here; DeclDb owns declaration and pattern lookup.
-        template <typename Ref>
-            requires (std::same_as<Ref, ParserTypes::TypeRef> || std::same_as<Ref, ParserTypes::VersionedTypeRef>)
-        void putFunctionTypeRef(clang::QualType declared_type, Ref* p_type_ref) const {
-            Super::putTypeRef(
-                clang::TypeName::getFullyQualifiedName(declared_type, Super::getASTContext(), Super::getTypePrintingPolicy(declared_type), true),
-                DeclDb::queryType(declared_type), p_type_ref);
-        }
     };
 
     // Member functions share function serialization but belong to their record's arena.

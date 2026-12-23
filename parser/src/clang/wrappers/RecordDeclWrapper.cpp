@@ -224,10 +224,11 @@ void UEMeta::RecordDeclWrapper::appendOwnerIdentity(boost::hash2::xxh3_128& hash
         context = owner->getDeclContext();
         if (!owner->hasNameForLinkage())
             continue;
-        const auto registered = DeclDb::queryDeclIdentity(owner);
+        ParserTypes::TypeRef registered;
+        DeclDb::queryDeclIdentity(owner, registered);
         Hash owner_id;
-        if (const auto* identity = std::get_if<Hash>(&registered)) {
-            owner_id = *identity;
+        if (registered.has_decl_id()) {
+            owner_id = Hash{registered.decl_id()};
         }
         else {
             // Compute the owner's identity from the AST when a nested definition is parsed independently.
@@ -268,7 +269,7 @@ UEMeta::Hash UEMeta::RecordDeclWrapper::computeDeclIdWithTemplateDetails(ParserT
     // Query the templated record definition, never the ClassTemplateDecl or a dependent QualType.
     // DeclDb keys identities by the serialized declaration node. An instantiation can refer
     // back to a partial-specialization pattern, not necessarily to the primary template.
-    DeclDb::QueryResult primary_id{false};
+    ParserTypes::TypeRef primary_id;
     if (specialization) {
         const clang::CXXRecordDecl* target = specialization->getSpecializedTemplate()->getTemplatedDecl();
         if (!partial && specialization->getSpecializationKind() != clang::TSK_ExplicitSpecialization) {
@@ -276,7 +277,7 @@ UEMeta::Hash UEMeta::RecordDeclWrapper::computeDeclIdWithTemplateDetails(ParserT
                 target = pattern;
             }
         }
-        primary_id = DeclDb::queryDeclIdentity(target->getDefinition() ? target->getDefinition() : target);
+        DeclDb::queryDeclIdentity(target->getDefinition() ? target->getDefinition() : target, primary_id);
     }
 
     // Serialize template details once and hash their identity fragments in declaration order.
@@ -493,10 +494,10 @@ void UEMeta::RecordDeclWrapper::handleBase(const clang::CXXBaseSpecifier& base, 
                                            const clang::ASTRecordLayout* layout) const {
     // A base is a specifier rather than a Decl; its type resolves through the same query rules as fields.
     const clang::QualType type = base.getType().getCanonicalType();
-    std::string           name = clang::TypeName::getFullyQualifiedName(type, getASTContext(), getTypePrintingPolicy(type), true);
+    auto* ref = p_msg->mutable_type_ref();
+    putTypeRef(type, ref);
     if (base.isPackExpansion())
-        name += "...";
-    putTypeRef(name, DeclDb::queryType(type), p_msg->mutable_type_ref());
+        ref->mutable_type_name()->mutable_versions(0)->mutable_value()->append("...");
     setVersioned(p_msg->mutable_access(), getAccess(base.getAccessSpecifier(), decl));
     setVersionedBool(p_msg->mutable_is_virtual(), base.isVirtual());
     setVersioned(p_msg->mutable_local_occurrence_index(), base_occurrence_index++);
@@ -597,10 +598,8 @@ void UEMeta::RecordDeclWrapper::addNestedHash(const ParserTypes::DeclarationMeta
 //
 // DeclDb::queryType unwraps pointer/reference/array layers and resolves instantiations to
 // their source primary/partial specialization; explicit specializations keep their own
-// declaration. Generated instantiation identities are never queried. Its QueryResult is NOT always a
-// hash: it may be an earlier forward occurrence, an external header name, a bool indicating
-// builtin/dependent versus unknown, or monostate for failure. putTypeRef encodes these
-// alternatives; a missing hash alone is not an error and must not invent a new identity.
+// declaration. The resulting TypeRef carries the identity, including forward occurrences,
+// external headers, and late lookups, alongside the spelling of the input type.
 //
 // The other VersionedTypeRefOrAnon fields own an entire unnamed record/enum message instead of
 // referencing a standalone identity. It uses the same arena as the field. Peeling the
@@ -611,9 +610,9 @@ void UEMeta::RecordDeclWrapper::putFieldType(clang::QualType type, ParserTypes::
         throw DeclException(decl, "Cannot toIntermediateRepresentation a field without a type!");
 
     // Keep cvref/pointer/array spelling in TypeRef while fully resolving alias sugar.
-    type             = type.getCanonicalType();
-    const auto query = DeclDb::queryType(type);
-    if (std::holds_alternative<std::monostate>(query)) {
+    type = type.getCanonicalType();
+    auto* ref = p_msg->mutable_type_ref();
+    if (!DeclDb::queryType(type, getASTContext(), *ref)) {
         throw DeclException(decl, "DeclDb failed to query a record member type!");
     }
     // Anonymous embedded types belong to their field even when a dependent-type query returns true.
@@ -628,13 +627,14 @@ void UEMeta::RecordDeclWrapper::putFieldType(clang::QualType type, ParserTypes::
     }
     // A record owns inline definitions introduced by includes in its body.
     if (auto* tag = underlying->getAsTagDecl(); tag && !tag->hasNameForLinkage() && tag->isEmbeddedInDeclarator() &&
-        !tag->isFreeStanding() && (!std::holds_alternative<llvm::StringRef>(query) || decl->Encloses(tag->getDeclContext()))) {
+        !tag->isFreeStanding() && (!ref->has_header() || decl->Encloses(tag->getDeclContext()))) {
         if (auto* record = llvm::dyn_cast_or_null<clang::RecordDecl>(tag->getDefinition())) {
             DeclDb::addDeclarationAsVisited(record);
             const auto  result = RecordDeclWrapper(record, arena, getTemplateContext()).toIntermediateRepresentation();
             const auto* nested = std::get_if<ParserTypes::TLRecordDeclaration*>(&result);
             if (!nested)
                 throw DeclException(decl, "An embedded anonymous record did not produce a record!");
+            p_msg->clear_type_ref();
             p_msg->set_allocated_anon_record(*nested);
             return;
         }
@@ -644,14 +644,12 @@ void UEMeta::RecordDeclWrapper::putFieldType(clang::QualType type, ParserTypes::
             const auto* nested = std::get_if<ParserTypes::TLEnumDeclaration*>(&result);
             if (!nested)
                 throw DeclException(decl, "An embedded anonymous enum did not produce an enum!");
+            p_msg->clear_type_ref();
             p_msg->set_allocated_anon_enum(*nested);
             return;
         }
     }
 
-    // Every remaining query alternative is preserved: hash, forward occurrence, header, builtin or unknown.
-    putTypeRef(clang::TypeName::getFullyQualifiedName(type, getASTContext(), getTypePrintingPolicy(type), true), query,
-               p_msg->mutable_type_ref());
 }
 
 void UEMeta::RecordDeclWrapper::putFieldMetadata(const clang::NamedDecl* field, ParserTypes::Field* p_msg, clang::AccessSpecifier access) const {

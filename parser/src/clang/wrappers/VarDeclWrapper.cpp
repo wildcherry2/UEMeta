@@ -72,22 +72,23 @@ UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(Par
         const clang::QualType declared_type = decl->getType(); // this should always be what we print for the type's type_name
         // Let DeclDb resolve instantiations to their source template/specialization declaration.
         clang::QualType underlying;
-        const auto      type_query = DeclDb::queryType(declared_type, &underlying);
-        if (get_if<std::monostate>(&type_query)) {
+        auto* type_ref_or_anon = p_msg->mutable_type_ref();
+        auto* ref = type_ref_or_anon->mutable_type_ref();
+        if (!DeclDb::queryType(declared_type, getASTContext(), *ref, &underlying)) {
             throw DeclException(decl, "Failed to query global variable type (exception)!");
         }
-        ParserTypes::VersionedTypeRefOrAnon* type_ref_or_anon = p_msg->mutable_type_ref();
 
         // Use DeclDb's unwrapped type to embed unnamed definitions in the variable's arena.
         if (auto* tag = underlying.isNull() ? nullptr : underlying->getAsTagDecl();
             tag && !tag->hasNameForLinkage() && tag->isEmbeddedInDeclarator() && !tag->isFreeStanding() &&
-            !std::holds_alternative<llvm::StringRef>(type_query)) {
+            !ref->has_header()) {
             if (auto* record = llvm::dyn_cast_or_null<clang::RecordDecl>(tag->getDefinition())) {
                 DeclDb::addDeclarationAsVisited(record);
             const auto  result = RecordDeclWrapper(record, arena, getTemplateContext()).toIntermediateRepresentation();
                 const auto* nested = std::get_if<ParserTypes::TLRecordDeclaration*>(&result);
                 if (!nested)
                     throw DeclException(decl, "An embedded anonymous record did not produce a record!");
+                type_ref_or_anon->clear_type_ref();
                 type_ref_or_anon->set_allocated_anon_record(*nested);
             }
             else if (auto* enumeration = llvm::dyn_cast_or_null<clang::EnumDecl>(tag->getDefinition())) {
@@ -96,14 +97,11 @@ UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(Par
                 const auto* nested = std::get_if<ParserTypes::TLEnumDeclaration*>(&result);
                 if (!nested)
                     throw DeclException(decl, "An embedded anonymous enum did not produce an enum!");
+                type_ref_or_anon->clear_type_ref();
                 type_ref_or_anon->set_allocated_anon_enum(*nested);
             }
         }
 
-        std::string type_name = clang::TypeName::getFullyQualifiedName(declared_type, getASTContext(), getTypePrintingPolicy(declared_type), true);
-        if (!type_ref_or_anon->has_anon_record() && !type_ref_or_anon->has_anon_enum()) {
-            putTypeRef(type_name, type_query, type_ref_or_anon->mutable_type_ref());
-        }
         if (described_template || specialization) [[unlikely]] {
             const auto hash_type = template_hash.getTypeHash(declared_type.getCanonicalType());
             hasher.update("-", 1);
@@ -117,8 +115,9 @@ UEMeta::Hash UEMeta::VarDeclWrapper::computeDeclIdWithTemplateDetailsAndType(Par
     const clang::TemplateArgumentList*  specialization_args = specialization ? &specialization->getTemplateArgs() : nullptr;
 
     if (declared_params || specialization_args) [[unlikely]] {
-        const DeclDb::QueryResult resolved_primary_template =
-            specialization ? DeclDb::queryDeclIdentity(specialization->getSpecializedTemplate()->getTemplatedDecl()) : DeclDb::QueryResult{false};
+        ParserTypes::TypeRef resolved_primary_template;
+        if (specialization)
+            DeclDb::queryDeclIdentity(specialization->getSpecializedTemplate()->getTemplatedDecl(), resolved_primary_template);
 
         putTemplateDetails(declared_params, p_msg->mutable_template_details(), hasher, specialization_args, resolved_primary_template);
     }

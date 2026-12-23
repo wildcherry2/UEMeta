@@ -69,7 +69,7 @@ namespace UEMeta {
         /// Serialize template metadata and append its identity fragments in declaration order.
         void putTemplateDetails(
             const clang::TemplateParameterList* declared_params, ParserTypes::TemplateDetails* p_msg, boost::hash2::xxh3_128& hasher,
-            const clang::TemplateArgumentList* specialization_args = nullptr, const DeclDb::QueryResult& primary_template_id = {false}) const {
+            const clang::TemplateArgumentList* specialization_args = nullptr, const ParserTypes::TypeRef& primary_template_id = {}) const {
             const auto append_hash = [&hasher](std::string_view str) {
                 hasher.update(str.data(), str.size());
             };
@@ -81,10 +81,12 @@ namespace UEMeta {
             }
 
             p_msg->set_specialization_kind(getTemplateSpecializationKind());
-            const bool* unresolved_primary = get_if<bool>(&primary_template_id);
-            if ((!unresolved_primary || *unresolved_primary) && !std::get_if<std::monostate>(&primary_template_id)) {
-                putTypeRef(decl->getDeclName().isIdentifier() ? decl->getName().str() : decl->getNameAsString(), primary_template_id,
-                           p_msg->mutable_primary_template_decl_id());
+            if (primary_template_id.id_case() != ParserTypes::TypeRef::ID_NOT_SET && !primary_template_id.is_unknown()) {
+                auto* ref = p_msg->mutable_primary_template_decl_id();
+                *ref = primary_template_id;
+                ref->clear_type_name();
+                setVersionedString(ref->mutable_type_name(),
+                                   decl->getDeclName().isIdentifier() ? decl->getName().str() : decl->getNameAsString());
             }
 
             const auto put_generic_type_ref = [](const std::string& type_name, ParserTypes::TypeRef* p_type) {
@@ -354,48 +356,11 @@ namespace UEMeta {
             }
         }
 
-        // Populates a TypeRef with the given type_name and QueryResult
-        void putTypeRef(const std::string& type_name, const DeclDb::QueryResult& result, ParserTypes::TypeRef* p_ref) const {
-            if (std::get_if<std::monostate>(&result)) {
-                throw DeclException(decl, "DeclDb query returned std::monostate!");
-            }
-
-            setVersionedString(p_ref->mutable_type_name(), type_name);
-            if (const Hash* hash_ptr = get_if<Hash>(&result)) {
-                hash_ptr->putProtoHash(p_ref->mutable_decl_id());
-            }
-            else if (const uint64_t* fwd_ptr = get_if<uint64_t>(&result)) {
-                p_ref->set_forward_decl_index(*fwd_ptr);
-            }
-            else if (const llvm::StringRef* header_ptr = get_if<llvm::StringRef>(&result)) {
-                p_ref->set_header(header_ptr->str());
-            }
-            else if (const bool* implicit_ptr = get_if<bool>(&result)) {
-                p_ref->set_is_builtin_or_template(*implicit_ptr);
-            }
-        }
-
-        // Versioned references track each identity field independently.
-        void putTypeRef(const std::string& type_name, const DeclDb::QueryResult& result, ParserTypes::VersionedTypeRef* p_ref) const {
-            if (std::get_if<std::monostate>(&result)) {
-                throw DeclException(decl, "DeclDb query returned std::monostate!");
-            }
-
-            setVersionedString(p_ref->mutable_type_name(), type_name);
-            if (const Hash* hash_ptr = get_if<Hash>(&result)) {
-                auto* version = p_ref->mutable_decl_id()->add_versions();
-                version->add_source_versions(Config::getConfig().getVersion());
-                hash_ptr->putProtoHash(version->mutable_value());
-            }
-            else if (const uint64_t* fwd_ptr = get_if<uint64_t>(&result)) {
-                setVersioned(p_ref->mutable_forward_decl_index(), *fwd_ptr);
-            }
-            else if (const llvm::StringRef* header_ptr = get_if<llvm::StringRef>(&result)) {
-                setVersionedString(p_ref->mutable_header(), *header_ptr);
-            }
-            else if (const bool* implicit_ptr = get_if<bool>(&result)) {
-                setVersionedBool(p_ref->mutable_is_builtin_or_template(), *implicit_ptr);
-            }
+        template <typename Ref>
+            requires (std::same_as<Ref, ParserTypes::TypeRef> || std::same_as<Ref, ParserTypes::VersionedTypeRef>)
+        void putTypeRef(clang::QualType type, Ref* p_ref) const {
+            if (!DeclDb::queryType(type, getASTContext(), *p_ref))
+                throw DeclException(decl, "DeclDb failed to query type identity!");
         }
 
         [[nodiscard]] clang::ASTContext& getASTContext() const { return decl->getASTContext(); }
@@ -454,10 +419,16 @@ namespace UEMeta {
                 template_name.print(os, getPrintingPolicyForDependence(argument.isInstantiationDependent()));
             }
 
-            const DeclDb::QueryResult result = argument.isDependent()
-                                                   ? DeclDb::QueryResult{true}
-                                                   : DeclDb::queryDeclIdentity(template_decl ? template_decl->getTemplatedDecl() : nullptr);
-            putTypeRef(fqn, result, p_ref);
+            setVersionedString(p_ref->mutable_type_name(), fqn);
+            if (argument.isDependent()) {
+                if constexpr (std::same_as<Ref, ParserTypes::TypeRef>)
+                    p_ref->set_is_builtin_or_template(true);
+                else
+                    setVersionedBool(p_ref->mutable_is_builtin_or_template(), true);
+            }
+            else if (!DeclDb::queryDeclIdentity(template_decl ? template_decl->getTemplatedDecl() : nullptr, *p_ref)) {
+                throw DeclException(decl, "DeclDb failed to query template identity!");
+            }
         }
 
         void putDefaultType(const clang::TemplateArgument& def, ParserTypes::VersionedTypeRef* p_def) const {
@@ -471,7 +442,8 @@ namespace UEMeta {
             std::string              out;
             llvm::raw_string_ostream os{out};
             def.print(getPrintingPolicyForDependence(def.isInstantiationDependent()), os, true);
-            putTypeRef(out, DeclDb::QueryResult{true}, p_def);
+            setVersionedString(p_def->mutable_type_name(), out);
+            setVersionedBool(p_def->mutable_is_builtin_or_template(), true);
         }
 
         template <typename Ref>
@@ -487,9 +459,8 @@ namespace UEMeta {
                 const std::string fragment = template_hash.getTypeHash(type);
                 hasher->update(fragment.data(), fragment.size());
             }
-            // DeclDb resolves generated instantiations to the source template/specialization declaration.
-            const DeclDb::QueryResult result = DeclDb::queryType(type);
-            putTypeRef(fqn, result, p_def);
+            setVersionedString(p_def->mutable_type_name(), fqn);
+            putTypeRef(type, p_def);
         }
     };
 } // namespace UEMeta

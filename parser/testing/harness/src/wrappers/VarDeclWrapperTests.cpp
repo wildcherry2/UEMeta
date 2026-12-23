@@ -293,11 +293,12 @@ namespace {
             const auto* message = serialize(variables[index]);
             ASSERT_NO_FATAL_FAILURE(expectTypeName(message, names[index]));
             const auto& reference = message->type_ref().type_ref();
-            ASSERT_TRUE(reference.has_is_builtin_or_template());
+            ASSERT_TRUE(reference.has_is_unknown());
+            EXPECT_FALSE(reference.has_is_builtin_or_template());
             EXPECT_FALSE(reference.has_decl_id());
             EXPECT_FALSE(reference.has_forward_decl_index());
             EXPECT_FALSE(reference.has_header());
-            expectFalse(reference.is_builtin_or_template());
+            expectProto(reference.is_unknown(), UEMeta::Testing::boolean(true));
         }
     }
 
@@ -363,15 +364,16 @@ namespace {
         const auto variables = parse("namespace N { struct Forward; using Alias = Forward; Alias* pointer; struct Forward {}; }");
         ASSERT_EQ(variables.size(), 1u);
         clang::QualType underlying;
-        (void)UEMeta::DeclDb::queryType(variables[0]->getType(), &underlying);
+        ParserTypes::TypeRef reference;
+        UEMeta::DeclDb::queryType(variables[0]->getType(), variables[0]->getASTContext(), reference, &underlying);
         ASSERT_FALSE(underlying.isNull());
         ASSERT_NE(underlying->getAsTagDecl(), nullptr);
         auto* definition = underlying->getAsTagDecl()->getDefinition();
         ASSERT_NE(definition, nullptr);
         UEMeta::DeclDb::addForwardDeclaration(definition);
-        const auto reference = UEMeta::DeclDb::queryDeclIdentity(definition);
-        ASSERT_TRUE(std::holds_alternative<uint64_t>(reference));
-        EXPECT_EQ(std::get<uint64_t>(reference), 0u);
+        UEMeta::DeclDb::queryDeclIdentity(definition, reference);
+        ASSERT_TRUE(reference.has_forward_decl_index());
+        EXPECT_EQ(reference.forward_decl_index(), 0u);
         const auto* message = serialize(variables[0]);
         ASSERT_NO_FATAL_FAILURE(expectTypeName(message, "::N::Alias *"));
         const auto& type = message->type_ref().type_ref();
@@ -391,11 +393,12 @@ namespace {
         expectMetadata(message->metadata(), "::value");
         ASSERT_TRUE(message->type_ref().has_type_ref());
         const auto& type = message->type_ref().type_ref();
-        ASSERT_TRUE(type.has_is_builtin_or_template());
+        ASSERT_TRUE(type.has_is_unknown());
+        EXPECT_FALSE(type.has_is_builtin_or_template());
         EXPECT_FALSE(type.has_decl_id());
         EXPECT_FALSE(type.has_forward_decl_index());
         EXPECT_FALSE(type.has_header());
-        expectFalse(type.is_builtin_or_template());
+        expectProto(type.is_unknown(), UEMeta::Testing::boolean(true));
         expectVersioned(type.type_name(), "decltype(First)");
         expectVersioned(message->default_value(), "First");
     }
@@ -719,7 +722,7 @@ namespace {
         expectVersioned(parameters[0].type().type_name(), "Container");
         ASSERT_TRUE(parameters[0].has_default_type());
         expectVersioned(parameters[0].default_type().type_name(), "::Box");
-        expectFalse(parameters[0].default_type().is_builtin_or_template());
+        expectProto(parameters[0].default_type().is_unknown(), UEMeta::Testing::boolean(true));
         ASSERT_EQ(parameters[0].parameters_size(), 1);
         EXPECT_EQ(parameters[0].parameters(0).kind(), ParserTypes::TEMPLATE_PARAMETER_KIND_CLASS);
         EXPECT_TRUE(parameters[1].is_parameter_pack());
@@ -764,8 +767,8 @@ namespace {
             ASSERT_EQ(parameters.size(), 2);
             expectVersioned(parameters[0].default_type().type_name(), "::Lib::Item");
             expectVersioned(parameters[1].default_type().type_name(), "::Lib::Box");
-            expectFalse(parameters[0].default_type().is_builtin_or_template());
-            expectFalse(parameters[1].default_type().is_builtin_or_template());
+            expectProto(parameters[0].default_type().is_unknown(), UEMeta::Testing::boolean(true));
+            expectProto(parameters[1].default_type().is_unknown(), UEMeta::Testing::boolean(true));
 
             const auto* nested = serialize(variables[1]);
             expectVersioned(nested->template_details().parameters(0).default_type().type_name(), "::Lib::Outer< ::Lib::Item>::Inner");

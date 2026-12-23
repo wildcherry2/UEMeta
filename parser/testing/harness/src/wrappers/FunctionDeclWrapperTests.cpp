@@ -34,9 +34,10 @@ namespace {
         *traits.add_parameters() = parameter("label", "const char *", "\"result\"");
         expectProto(*message, expectedFunction("::Outer::Inner::compute", "(int,const char *)", 0, traits, "/// Function documentation."));
         const auto id       = functionId("::Outer::Inner::compute", "(int,const char *)");
-        const auto resolved = UEMeta::DeclDb::queryDeclIdentity(functions[0]);
-        ASSERT_TRUE(std::holds_alternative<UEMeta::Hash>(resolved));
-        EXPECT_EQ(std::get<UEMeta::Hash>(resolved), id);
+        ParserTypes::TypeRef resolved;
+        UEMeta::DeclDb::queryDeclIdentity(functions[0], resolved);
+        ASSERT_TRUE(resolved.has_decl_id());
+        expectId(resolved.decl_id(), id);
         EXPECT_EQ(UEMeta::DeclDb::queryDecl(id), functions[0]);
     }
 
@@ -196,9 +197,10 @@ namespace {
         expectProto(definition->common(), definition_traits);
         expectId(prototype->metadata().decl_id(), functionId("::redeclared", "(int)"));
         expectId(definition->metadata().decl_id(), functionId("::redeclared", "(int)"));
-        const auto reference = UEMeta::DeclDb::queryDeclIdentity(functions[0]);
-        ASSERT_TRUE(std::holds_alternative<UEMeta::Hash>(reference));
-        EXPECT_EQ(std::get<UEMeta::Hash>(reference), functionId("::redeclared", "(int)"));
+        ParserTypes::TypeRef reference;
+        UEMeta::DeclDb::queryDeclIdentity(functions[0], reference);
+        ASSERT_TRUE(reference.has_decl_id());
+        expectId(reference.decl_id(), functionId("::redeclared", "(int)"));
     }
 
     TEST_F(FunctionDeclWrapperTest, RenamedTemplateParametersShareIdentityAndPreserveOccurrences) {
@@ -220,9 +222,10 @@ namespace {
         expectVersioned(first->common().parameters(0).type_ref().type_name(), "B");
         expectVersioned(second->common().parameters(0).type_ref().type_name(), "A");
         for (const auto* function : functions) {
-            const auto resolved = UEMeta::DeclDb::queryDeclIdentity(function);
-            ASSERT_TRUE(std::holds_alternative<UEMeta::Hash>(resolved));
-            EXPECT_EQ(std::get<UEMeta::Hash>(resolved), id);
+            ParserTypes::TypeRef resolved;
+            UEMeta::DeclDb::queryDeclIdentity(function, resolved);
+            ASSERT_TRUE(resolved.has_decl_id());
+            expectId(resolved.decl_id(), id);
         }
         EXPECT_EQ(UEMeta::DeclDb::queryDecl(id), functions[0]);
     }
@@ -455,7 +458,7 @@ namespace {
         *traits.add_parameters() = parameter("values", "int *");
         *traits.add_parameters() = parameter("callback", "int (*)(double)");
         // A function type has no single declaration identity and is not a builtin type.
-        traits.mutable_parameters(1)->mutable_type_ref()->set_is_builtin_or_template(false);
+        traits.mutable_parameters(1)->mutable_type_ref()->set_is_unknown(true);
         *traits.add_parameters() = parameter("", "const int &");
         *traits.add_parameters() = parameter("", "int", "1 + 2");
         expectProto(serialize(functions[0])->common(), traits);
@@ -481,9 +484,10 @@ namespace {
         const auto functions = parse("struct Unknown; Unknown* unresolved(Unknown& input);");
         ASSERT_EQ(functions.size(), 1u);
         auto traits = common(ParserTypes::FUNCTION_KIND_FREE, "::Unknown *");
-        *traits.mutable_return_type()->mutable_is_builtin_or_template() = boolean(false);
+        traits.mutable_return_type()->clear_is_builtin_or_template();
+        *traits.mutable_return_type()->mutable_is_unknown() = boolean(true);
         *traits.add_parameters() = parameter("input", "::Unknown &");
-        traits.mutable_parameters(0)->mutable_type_ref()->set_is_builtin_or_template(false);
+        traits.mutable_parameters(0)->mutable_type_ref()->set_is_unknown(true);
         expectProto(serialize(functions[0])->common(), traits);
     }
 
@@ -518,7 +522,9 @@ namespace {
 
         expectUnregistered(functions[0]);
         expectUnregistered(functions[2]);
-        EXPECT_TRUE(std::holds_alternative<UEMeta::Hash>(UEMeta::DeclDb::queryDeclIdentity(functions[1])));
+        ParserTypes::TypeRef ref;
+        UEMeta::DeclDb::queryDeclIdentity(functions[1], ref);
+        EXPECT_TRUE(ref.has_decl_id());
         EXPECT_EQ(UEMeta::DeclDb::queryDecl(functionId("::make", "(@0)<typename><> -> @0")), functions[3]);
     }
 
@@ -538,7 +544,7 @@ namespace {
         for (int index = 0; index < 2; ++index) {
             auto* argument = traits.add_parameters();
             *argument      = parameter("", "const ::Equal &");
-            argument->mutable_type_ref()->set_is_builtin_or_template(false);
+            argument->mutable_type_ref()->set_is_unknown(true);
         }
         expectProto(comparison->common(), traits);
     }
@@ -945,9 +951,10 @@ namespace {
         auto* record = functions[0]->getReturnType()->getPointeeType()->getAsTagDecl()->getDefinition();
         ASSERT_NE(record, nullptr);
         UEMeta::DeclDb::addForwardDeclaration(record);
-        const auto reference = UEMeta::DeclDb::queryDeclIdentity(record);
-        ASSERT_TRUE(std::holds_alternative<uint64_t>(reference));
-        EXPECT_EQ(std::get<uint64_t>(reference), 0u);
+        ParserTypes::TypeRef reference;
+        UEMeta::DeclDb::queryDeclIdentity(record, reference);
+        ASSERT_TRUE(reference.has_forward_decl_index());
+        EXPECT_EQ(reference.forward_decl_index(), 0u);
         auto traits              = common(ParserTypes::FUNCTION_KIND_FREE, "::Node *");
         *traits.add_parameters() = parameter("input", "::Node &");
         traits.mutable_return_type()->clear_is_builtin_or_template();

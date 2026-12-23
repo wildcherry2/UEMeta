@@ -109,9 +109,10 @@ namespace {
             EXPECT_EQ(message->enumerators(index).has_documentation(), index == 0);
         }
         expectVersioned(message->enumerators(0).documentation(), "///< First enumerator.");
-        const auto identity = UEMeta::DeclDb::queryDeclIdentity(enums[0]);
-        ASSERT_TRUE(std::holds_alternative<UEMeta::Hash>(identity));
-        const auto hash = std::get<UEMeta::Hash>(identity);
+        ParserTypes::TypeRef identity;
+        UEMeta::DeclDb::queryDeclIdentity(enums[0], identity);
+        ASSERT_TRUE(identity.has_decl_id());
+        const auto hash = UEMeta::Hash{identity.decl_id()};
         EXPECT_EQ(hash.a, message->metadata().decl_id().a());
         EXPECT_EQ(hash.b, message->metadata().decl_id().b());
         EXPECT_EQ(UEMeta::DeclDb::queryDecl(hash), enums[0]);

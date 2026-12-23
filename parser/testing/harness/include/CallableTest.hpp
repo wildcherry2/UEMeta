@@ -54,9 +54,9 @@ namespace UEMeta::Testing {
         }
 
         static void expectUnregistered(const clang::Decl* declaration) {
-            const auto id = DeclDb::queryDeclIdentity(declaration);
-            ASSERT_TRUE(std::holds_alternative<bool>(id));
-            EXPECT_FALSE(std::get<bool>(id));
+            ParserTypes::TypeRef ref;
+            DeclDb::queryDeclIdentity(declaration, ref);
+            EXPECT_TRUE(ref.is_unknown());
         }
 
     private:

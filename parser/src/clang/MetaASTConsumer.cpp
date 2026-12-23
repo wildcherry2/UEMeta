@@ -51,6 +51,10 @@ void UEMeta::MetaASTConsumer::Initialize(clang::ASTContext& context) {
     parse_logger.start();
 }
 
+void UEMeta::MetaASTConsumer::InitializeSema(clang::Sema& analyzer) { sema = &analyzer; }
+
+void UEMeta::MetaASTConsumer::ForgetSema() { sema = nullptr; }
+
 void UEMeta::MetaASTConsumer::HandleTranslationUnit(clang::ASTContext& context) {
     parse_logger.stop();
     if (context.getDiagnostics().hasErrorOccurred()) {
@@ -62,7 +66,7 @@ void UEMeta::MetaASTConsumer::HandleTranslationUnit(clang::ASTContext& context) 
     HeartbeatLogger traverse_logger("Traversing AST...");
     traverse_logger.start();
     DeclDb::setPreprocessingRecord(preprocessor.getPreprocessingRecord());
-    const auto clear_record = llvm::make_scope_exit([] { DeclDb::setPreprocessingRecord(nullptr); });
+    const auto clear_context = llvm::scope_exit([] { DeclDb::setPreprocessingRecord(nullptr); });
     const bool traversed = TraverseDecl(context.getTranslationUnitDecl());
     traverse_logger.stop();
     if (traversed) {
@@ -74,5 +78,7 @@ void UEMeta::MetaASTConsumer::HandleTranslationUnit(clang::ASTContext& context) 
     ReflectionDb::serializeReflectionCache();
     MangleDb::serializeMangledNames();
     DeclDb::serializeForwardDeclarations();
+    // Sema can add declarations to Clang's template lists once the traversal is finished.
+    DeclDb::serializeLateDeclarations(sema);
     DeclDb::awaitPendingSerializations();
 }

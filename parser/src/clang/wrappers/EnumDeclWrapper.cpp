@@ -76,7 +76,9 @@ UEMeta::EnumDeclWrapper::IntermediateRepresentation UEMeta::EnumDeclWrapper::toI
         setVersionedString(p_variable->mutable_default_value(), llvm::toString(enumerator->getInitVal(), 10));
         setVersioned(p_variable->mutable_storage_class(), ParserTypes::VAR_STORAGE_CLASS_STATIC);
 
-        putTypeRef(type_name, DeclDb::QueryResult{true}, p_variable->mutable_type_ref()->mutable_type_ref());
+        auto* ref = p_variable->mutable_type_ref()->mutable_type_ref();
+        setVersionedString(ref->mutable_type_name(), type_name);
+        setVersionedBool(ref->mutable_is_builtin_or_template(), true);
         variables.push_back(p_variable);
     }
     return variables;
@@ -125,7 +127,9 @@ void UEMeta::EnumDeclWrapper::serializeAsFields(ParserTypes::AccessSpecifier acc
         }
 
         // Every synthesized field shares the enum's underlying integer type.
-        putTypeRef(type_name, DeclDb::QueryResult{true}, p_field->mutable_type_ref()->mutable_type_ref());
+        auto* ref = p_field->mutable_type_ref()->mutable_type_ref();
+        setVersionedString(ref->mutable_type_name(), type_name);
+        setVersionedBool(ref->mutable_is_builtin_or_template(), true);
 
         p_field->set_is_anon_enum_value(true);
         setVersionedBool(p_field->mutable_is_mutable(), false);

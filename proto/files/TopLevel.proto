@@ -289,9 +289,14 @@ message TypeRef {
     // if the type is std:: or platform-specific, this is the #include that defines the type
     string header = 4;
 
-    // if the type is a builtin, template, or template dependent type, this is set to true
-    // if this is false and everything else is missing, then the type is likely unknown
+    // True for builtin or template-dependent types.
     bool is_builtin_or_template = 5;
+
+    // True when no declaration could be identified during the AST walk.
+    bool is_unknown = 6;
+
+    // Zero-based index into the LateDeclId table for this parser output.
+    uint64 late_decl_index = 7;
   }
 }
 
@@ -306,7 +311,7 @@ message VersionedTypeRefOrAnon {
 // general 'versioned' logic: if the field is part of the hashed string in the decl_id, it shouldn't be versioned,
 // otherwise it should be versioned
 
-// At least one of the four optionals will always be present.
+// Each source version has one identity field.
 // We avoid `oneof` to simplify processing/avoid needing to create a different message for the merged version
 message VersionedTypeRef {
     optional VersionedHash decl_id = 1;
@@ -314,6 +319,8 @@ message VersionedTypeRef {
     optional VersionedString header = 3;
     optional VersionedBool is_builtin_or_template = 4;
     VersionedString type_name = 5;
+    optional VersionedBool is_unknown = 6;
+    optional VersionedUint64 late_decl_index = 7;
 }
 
 message ForwardDeclarationList {
@@ -426,4 +433,10 @@ message FunctionLocations {
     Hash decl_id = 2;
   }
   repeated FunctionLocation function_locations = 1;
+}
+
+message LateDeclId {
+  // Written to late_decls. Each slot corresponds to a late_decl_index.
+  // A zero hash marks a type that could not be resolved to a serialized declaration.
+  repeated Hash decl_ids = 1;
 }

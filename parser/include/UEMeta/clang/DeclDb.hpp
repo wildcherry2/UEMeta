@@ -1,7 +1,4 @@
 #pragma once
-#include <variant>
-#include <optional>
-
 #include "UEMeta/clang/DeclUtility.hpp"
 #include "absl/container/flat_hash_map.h"
 #include "clang/AST/Decl.h"
@@ -10,13 +7,11 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 
-namespace clang { class PreprocessingRecord; }
+namespace clang { class PreprocessingRecord; class Sema; }
 
 namespace UEMeta {
     class DeclDb final {
     public:
-        using QueryResult = std::variant<Hash, uint64_t, bool, llvm::StringRef, std::monostate>;
-
         static void setPreprocessingRecord(clang::PreprocessingRecord* record);
 
         // DeclWrappers call this to bind themselves to a Hash globally.
@@ -24,20 +19,19 @@ namespace UEMeta {
         // Throws DeclException if that identity's hash changes or the hash is already bound to an unrelated declaration.
         static void addDeclIdentity(const clang::Decl* decl, const Hash& hash);
 
-        // returns Hash if the decl is mapped to a full declaration with that identity Hash,
-        // string if it's from a system or std:: header or outside the configured whitelist,
-        // uint64_t if the decl otherwise has a forward declaration, then this is the occurrence index of the latest forward declaration,
-        // or false if it's not mapped to anything
-        // monostate is returned on exception
-        // Redeclarations share registered identities. Function and variable forward occurrences resolve through their definition when available.
-        // A registered definition's identity takes precedence over its forward-declaration history.
-        static QueryResult queryDeclIdentity(const clang::Decl* decl);
+        // Replace the reference's identity and fill type_name if it is absent and the
+        // declaration has a name. A registered ID takes precedence over a header or forward
+        // occurrence. Functions and variables use their definition when available.
+        // An unmapped declaration sets is_unknown. A lookup exception clears the identity and returns false.
+        static bool queryDeclIdentity(const clang::Decl* decl, ParserTypes::TypeRef& ref);
+        static bool queryDeclIdentity(const clang::Decl* decl, ParserTypes::VersionedTypeRef& ref);
 
         // Returns the first registered Decl* associated with the Hash, or nullptr if no such Decl exists.
         static const clang::Decl* queryDecl(const Hash& hash);
 
         // Query the declaration referenced by a type, resolving aliases and peeling pointers,
-        // references and arrays. Pass the original QualType; callers retain it for type spelling.
+        // references and arrays. Pass the original QualType to fill an absent type_name
+        // with its spelling, including qualifiers and aliases.
         // If requested, unwrapped_type receives the canonical type after peeling those layers,
         // before mapping instantiations to source declarations; it is null for a null input.
         // References target source declarations, never generated instantiations. Before lookup,
@@ -46,15 +40,14 @@ namespace UEMeta {
         // This includes explicitly requested instantiations, which are not explicit specializations.
         // Member enums instantiated from class templates likewise use their source enum declaration.
         // A registered instantiation hash is ignored, even when its source declaration is unknown.
-        // If Clang has not selected a pattern, an excluded primary template can still supply a header reference.
-        // These are read-only lookups: no definition is instantiated or serialized here.
-        //
-        // Returns Hash for a known serialized declaration, string for an external header,
-        // uint64_t for the latest forward occurrence, or monostate on exception.
-        // If no declaration result is known, returns true for builtin/dependent/template-parameter
-        // types, otherwise false. Dependent records with known identities return their identities.
-        // Forward declarations after a registered definition do not replace its hash.
-        static QueryResult queryType(clang::QualType type, clang::QualType* unwrapped_type = nullptr);
+        // If a concrete class specialization's source identity is unavailable, queue its type
+        // for lookup after traversal and set late_decl_index. Without a declaration identity,
+        // builtin and dependent types set is_builtin_or_template. As with queryDeclIdentity,
+        // false signals a lookup exception.
+        static bool queryType(clang::QualType type, const clang::ASTContext& context, ParserTypes::TypeRef& ref,
+                              clang::QualType* unwrapped_type = nullptr);
+        static bool queryType(clang::QualType type, const clang::ASTContext& context, ParserTypes::VersionedTypeRef& ref,
+                              clang::QualType* unwrapped_type = nullptr);
 
         static void serializeIfNeeded(clang::EnumDecl* decl);
         static void serializeIfNeeded(clang::VarDecl* decl);
@@ -89,9 +82,16 @@ namespace UEMeta {
         // Serializes known forward declarations to a ForwardDeclarationList and saves it.
         static void serializeForwardDeclarations();
 
+        // Drain the late references after traversal. With Sema, Clang can select
+        // patterns for class specializations that are still incomplete.
+        static void serializeLateDeclarations(clang::Sema* sema);
+
         static void reset();
     private:
         DeclDb() = default;
+
+        static void queryDeclIdentityFields(const clang::Decl* decl, ParserTypes::TypeRef& ref);
+        static void queryTypeIdentity(clang::QualType type, ParserTypes::TypeRef& ref, clang::QualType* unwrapped_type);
 
         // Maps canonical declarations to their serialized identity, shared by all redeclarations.
         static llvm::DenseMap<const clang::Decl*, Hash> decl_to_identity_map;

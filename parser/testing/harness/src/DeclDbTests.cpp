@@ -50,10 +50,38 @@ namespace {
         return result;
     }
 
-    template <typename T>
-    void expectQuery(const DeclDb::QueryResult& actual, const T& expected) {
-        ASSERT_TRUE(std::holds_alternative<T>(actual)) << "Unexpected QueryResult alternative: " << actual.index();
-        EXPECT_EQ(std::get<T>(actual), expected);
+    ParserTypes::TypeRef queryDeclRef(const clang::Decl* decl) {
+        ParserTypes::TypeRef ref;
+        DeclDb::queryDeclIdentity(decl, ref);
+        return ref;
+    }
+
+    ParserTypes::TypeRef queryTypeRef(const clang::ASTContext& context, clang::QualType type, clang::QualType* unwrapped = nullptr) {
+        ParserTypes::TypeRef ref;
+        DeclDb::queryType(type, context, ref, unwrapped);
+        return ref;
+    }
+
+    void expectQuery(const ParserTypes::TypeRef& actual, const Hash& expected) {
+        ASSERT_TRUE(actual.has_decl_id());
+        expectId(actual.decl_id(), expected);
+    }
+
+    void expectQuery(const ParserTypes::TypeRef& actual, uint64_t expected) {
+        ASSERT_TRUE(actual.has_forward_decl_index());
+        EXPECT_EQ(actual.forward_decl_index(), expected);
+    }
+
+    void expectQuery(const ParserTypes::TypeRef& actual, bool builtin) {
+        if (builtin)
+            EXPECT_TRUE(actual.is_builtin_or_template());
+        else
+            EXPECT_TRUE(actual.is_unknown());
+    }
+
+    void expectQuery(const ParserTypes::TypeRef& actual, llvm::StringRef header) {
+        ASSERT_TRUE(actual.has_header());
+        EXPECT_EQ(actual.header(), header.str());
     }
 
     class DeclDbTest : public WrapperTest {
@@ -78,6 +106,29 @@ namespace {
             return result;
         }
 
+        static ParserTypes::LateDeclId readLateFile() {
+            const bool json = Config::getConfig().getFormat() == Format::Json;
+            const auto path = Config::getConfig().getOutputDirectory().getUnderlyingPath() /
+                              (json ? "late_decls.json" : "late_decls.bin");
+            std::ifstream input{path, std::ios::binary};
+            EXPECT_TRUE(input.is_open()) << path;
+            ParserTypes::LateDeclId result;
+            if (json) {
+                const std::string contents{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+                const auto status = google::protobuf::util::JsonStringToMessage(contents, &result);
+                EXPECT_TRUE(status.ok()) << status.ToString();
+            }
+            else {
+                EXPECT_TRUE(result.ParseFromIstream(&input));
+            }
+            return result;
+        }
+
+        static void expectLateIndex(const ParserTypes::TypeRef& query, uint64_t index) {
+            ASSERT_TRUE(query.has_late_decl_index());
+            EXPECT_EQ(query.late_decl_index(), index);
+        }
+
         static ParserTypes::ForwardDeclarationList forwardList(std::string_view declarations = {}) {
             auto expected = proto<ParserTypes::ForwardDeclarationList>(declarations);
             expected.set_version("test-version");
@@ -96,7 +147,7 @@ namespace {
     };
 
     TEST_F(DeclDbTest, NullInputsAndUnknownIdentitiesDoNotCreateState) {
-        expectQuery(DeclDb::queryDeclIdentity(nullptr), false);
+        expectQuery(queryDeclRef(nullptr), false);
         EXPECT_EQ(DeclDb::queryDecl(Hash{}), nullptr);
         EXPECT_EQ(DeclDb::queryDecl(identity(1, 2)), nullptr);
         EXPECT_THROW(DeclDb::addDeclIdentity(nullptr, identity(1, 2)), UEMeta::DeclException<>);
@@ -109,11 +160,67 @@ namespace {
         ASSERT_NE(context, nullptr);
         const auto records = declarations<clang::RecordDecl>(context->getTranslationUnitDecl());
         ASSERT_EQ(records.size(), 1u);
-        expectQuery(DeclDb::queryDeclIdentity(records[0]), false);
+        expectQuery(queryDeclRef(records[0]), false);
         clang::QualType unwrapped = context->IntTy;
-        expectQuery(DeclDb::queryType({}, &unwrapped), false);
+        expectQuery(queryTypeRef(*context, {}, &unwrapped), false);
         EXPECT_TRUE(unwrapped.isNull());
         EXPECT_TRUE(outputFiles().empty());
+    }
+
+    TEST_F(DeclDbTest, QueriesReplaceOnlyTheIdentityOfAnArenaAllocatedTypeRef) {
+        auto* context = parseCode("struct Known {};");
+        ASSERT_NE(context, nullptr);
+        const auto records = declarations<clang::RecordDecl>(context->getTranslationUnitDecl());
+        ASSERT_EQ(records.size(), 1u);
+        const auto id = identity(17, 29);
+        DeclDb::addDeclIdentity(records[0], id);
+
+        auto& ref = *google::protobuf::Arena::Create<ParserTypes::TypeRef>(arena.get());
+        *ref.mutable_type_name() = versioned<ParserTypes::VersionedString>("Known");
+        ref.set_header("previous.hpp");
+        ASSERT_TRUE(DeclDb::queryType(context->getCanonicalTagType(records[0]), *context, ref));
+        expectQuery(ref, id);
+        EXPECT_EQ(ref.decl_id().GetArena(), arena.get());
+
+        ASSERT_TRUE(DeclDb::queryType(context->IntTy, *context, ref));
+        expectQuery(ref, true);
+        DeclDb::queryDeclIdentity(nullptr, ref);
+        expectQuery(ref, false);
+        expectVersioned(ref.type_name(), "Known");
+    }
+
+    TEST_F(DeclDbTest, VersionedQueriesKeepSourceSpellingAndReplaceIdentityOnReuse) {
+        auto* context = parseCode("struct Known {}; using Alias = Known; extern const Alias* value;");
+        ASSERT_NE(context, nullptr);
+        const auto records = declarations<clang::RecordDecl>(context->getTranslationUnitDecl());
+        const auto variables = declarations<clang::VarDecl>(context->getTranslationUnitDecl());
+        ASSERT_EQ(records.size(), 1u);
+        ASSERT_EQ(variables.size(), 1u);
+        const auto id = identity(17, 29);
+        DeclDb::addDeclIdentity(records[0], id);
+
+        const auto type = variables[0]->getType();
+        ParserTypes::TypeRef plain;
+        clang::QualType unwrapped;
+        ASSERT_TRUE(DeclDb::queryType(type, *context, plain, &unwrapped));
+        expectQuery(plain, id);
+        expectVersioned(plain.type_name(), "const ::Alias *");
+        EXPECT_TRUE(context->hasSameType(unwrapped, context->getCanonicalTagType(records[0]).withConst()));
+
+        auto& ref = *google::protobuf::Arena::Create<ParserTypes::VersionedTypeRef>(arena.get());
+        *ref.mutable_late_decl_index() = versioned<ParserTypes::VersionedUint64>(0);
+        ASSERT_TRUE(DeclDb::queryType(type, *context, ref));
+        expectProto(ref, versionedRef(plain));
+        EXPECT_EQ(ref.decl_id().GetArena(), arena.get());
+
+        ref.clear_type_name();
+        ASSERT_TRUE(DeclDb::queryDeclIdentity(records[0], ref));
+        expectId(ref.decl_id(), id);
+        expectVersioned(ref.type_name(), "::Known");
+        ASSERT_TRUE(DeclDb::queryDeclIdentity(nullptr, ref));
+        EXPECT_FALSE(ref.has_decl_id());
+        expectProto(ref.is_unknown(), boolean(true));
+        expectVersioned(ref.type_name(), "::Known");
     }
 
     TEST_F(DeclDbTest, RegisteredIdentitySupportsReverseLookupAndPreventsSerialization) {
@@ -124,7 +231,7 @@ namespace {
         const auto id = identity(17, 29);
         DeclDb::addDeclIdentity(records[0], id);
         DeclDb::addDeclIdentity(records[0], id);
-        expectQuery(DeclDb::queryDeclIdentity(records[0]), id);
+        expectQuery(queryDeclRef(records[0]), id);
         EXPECT_EQ(DeclDb::queryDecl(id), records[0]);
         DeclDb::serializeIfNeeded(records[0]);
         EXPECT_TRUE(outputFiles().empty());
@@ -143,8 +250,8 @@ namespace {
 
         EXPECT_THROW(DeclDb::addDeclIdentity(records[0], unused_id), UEMeta::DeclException<>);
         EXPECT_THROW(DeclDb::addDeclIdentity(records[0], second_id), UEMeta::DeclException<>);
-        expectQuery(DeclDb::queryDeclIdentity(records[0]), first_id);
-        expectQuery(DeclDb::queryDeclIdentity(records[1]), second_id);
+        expectQuery(queryDeclRef(records[0]), first_id);
+        expectQuery(queryDeclRef(records[1]), second_id);
         EXPECT_EQ(DeclDb::queryDecl(first_id), records[0]);
         EXPECT_EQ(DeclDb::queryDecl(second_id), records[1]);
         EXPECT_EQ(DeclDb::queryDecl(unused_id), nullptr);
@@ -159,11 +266,11 @@ namespace {
         const auto changed_id = identity(31, 37);
         // Register a noncanonical node first; reverse lookup retains that actual node.
         DeclDb::addDeclIdentity(variables[1], id);
-        expectQuery(DeclDb::queryDeclIdentity(variables[0]), id);
+        expectQuery(queryDeclRef(variables[0]), id);
         EXPECT_THROW(DeclDb::addDeclIdentity(variables[0], changed_id), UEMeta::DeclException<>);
         EXPECT_NO_THROW(DeclDb::addDeclIdentity(variables[0], id));
         for (const auto* variable : variables)
-            expectQuery(DeclDb::queryDeclIdentity(variable), id);
+            expectQuery(queryDeclRef(variable), id);
         EXPECT_EQ(DeclDb::queryDecl(id), variables[1]);
         EXPECT_EQ(DeclDb::queryDecl(changed_id), nullptr);
         // Both successfully registered occurrences are visited, even when sharing an identity.
@@ -189,7 +296,7 @@ namespace {
         const auto ordinary_id = functionId("::ordinary", "(int)");
         const auto template_id = functionId("::fn", "(@0,@1)<typename,typename><> -> void");
         for (std::size_t i = 0; i < functions.size(); ++i)
-            expectQuery(DeclDb::queryDeclIdentity(functions[i]), i < 2 ? ordinary_id : template_id);
+            expectQuery(queryDeclRef(functions[i]), i < 2 ? ordinary_id : template_id);
         EXPECT_EQ(DeclDb::queryDecl(ordinary_id), functions[0]);
         EXPECT_EQ(DeclDb::queryDecl(template_id), functions[2]);
         EXPECT_EQ(outputFiles().size(), 2u);
@@ -205,12 +312,12 @@ namespace {
 
         EXPECT_THROW(DeclDb::addDeclIdentity(records[1], id), UEMeta::DeclException<>);
         EXPECT_EQ(DeclDb::queryDecl(id), records[0]);
-        expectQuery(DeclDb::queryDeclIdentity(records[0]), id);
-        expectQuery(DeclDb::queryDeclIdentity(records[1]), false);
+        expectQuery(queryDeclRef(records[0]), id);
+        expectQuery(queryDeclRef(records[1]), false);
 
         // The rejected declaration must remain eligible for serialization.
         DeclDb::serializeIfNeeded(records[1]);
-        EXPECT_TRUE(std::holds_alternative<Hash>(DeclDb::queryDeclIdentity(records[1])));
+        EXPECT_TRUE(queryDeclRef(records[1]).has_decl_id());
         EXPECT_EQ(outputFiles().size(), 1u);
     }
 
@@ -242,18 +349,18 @@ namespace {
         const std::vector<clang::Decl*> definitions{records[0], enums[0], functions[1]};
         for (std::size_t i = 0; i < definitions.size(); ++i) {
             DeclDb::addForwardDeclaration(definitions[i]);
-            expectQuery(DeclDb::queryDeclIdentity(definitions[i]), uint64_t{2 * i});
+            expectQuery(queryDeclRef(definitions[i]), uint64_t{2 * i});
             DeclDb::addForwardDeclaration(definitions[i]);
-            expectQuery(DeclDb::queryDeclIdentity(definitions[i]), uint64_t{2 * i + 1});
+            expectQuery(queryDeclRef(definitions[i]), uint64_t{2 * i + 1});
         }
-        expectQuery(DeclDb::queryDeclIdentity(functions[0]), uint64_t{5});
+        expectQuery(queryDeclRef(functions[0]), uint64_t{5});
         for (std::size_t i = 0; i < definitions.size(); ++i) {
             const auto id = identity(i + 1, i + 10);
             DeclDb::addDeclIdentity(definitions[i], id);
             DeclDb::addForwardDeclaration(definitions[i]);
-            expectQuery(DeclDb::queryDeclIdentity(definitions[i]), id);
+            expectQuery(queryDeclRef(definitions[i]), id);
         }
-        expectQuery(DeclDb::queryDeclIdentity(functions[0]), identity(3, 12));
+        expectQuery(queryDeclRef(functions[0]), identity(3, 12));
         EXPECT_TRUE(outputFiles().empty());
     }
 
@@ -271,9 +378,9 @@ namespace {
         DeclDb::reset();
         EXPECT_EQ(DeclDb::queryDecl(id), nullptr);
         for (auto* record : records) {
-            expectQuery(DeclDb::queryDeclIdentity(record), false);
+            expectQuery(queryDeclRef(record), false);
             DeclDb::serializeIfNeeded(record);
-            EXPECT_TRUE(std::holds_alternative<Hash>(DeclDb::queryDeclIdentity(record)));
+            EXPECT_TRUE(queryDeclRef(record).has_decl_id());
         }
         EXPECT_EQ(outputFiles().size(), 3u);
         DeclDb::serializeForwardDeclarations();
@@ -314,13 +421,13 @@ namespace {
         ASSERT_EQ(first.size(), 4u);
         ASSERT_EQ(second.size(), 4u);
         DeclDb::serializeIfNeeded(first[2]);
-        const auto result = DeclDb::queryDeclIdentity(first[2]);
-        ASSERT_TRUE(std::holds_alternative<Hash>(result));
+        const auto result = queryDeclRef(first[2]);
+        ASSERT_TRUE(result.has_decl_id());
 
         // Capture the original message, including both declarations, before serialization handles it.
         std::string collision_message;
         try {
-            DeclDb::addDeclIdentity(second[2], std::get<Hash>(result));
+            DeclDb::addDeclIdentity(second[2], Hash{result.decl_id()});
             FAIL() << "Expected an identity collision";
         }
         catch (const UEMeta::DeclExceptionBase& error) {
@@ -344,21 +451,21 @@ namespace {
         ASSERT_EQ(decls.size(), 4u);
         DeclDb::serializeIfNeeded(decls[0]);
         DeclDb::serializeIfNeeded(decls[0]); // Re-visiting the same AST node is a no-op.
-        expectQuery(DeclDb::queryDeclIdentity(decls[2]), uint64_t{0});
+        expectQuery(queryDeclRef(decls[2]), uint64_t{0});
         if constexpr (!std::is_base_of_v<clang::TagDecl, TypeParam>) {
-            expectQuery(DeclDb::queryDeclIdentity(decls[0]), uint64_t{0});
+            expectQuery(queryDeclRef(decls[0]), uint64_t{0});
         }
         else {
-            expectQuery(DeclDb::queryType(context->getCanonicalTagType(decls[0])), uint64_t{0});
+            expectQuery(queryTypeRef(*context, context->getCanonicalTagType(decls[0])), uint64_t{0});
         }
         DeclDb::serializeIfNeeded(decls[1]);
-        expectQuery(DeclDb::queryDeclIdentity(decls[2]), uint64_t{1});
+        expectQuery(queryDeclRef(decls[2]), uint64_t{1});
         if constexpr (!std::is_base_of_v<clang::TagDecl, TypeParam>) {
-            expectQuery(DeclDb::queryDeclIdentity(decls[0]), uint64_t{1});
-            expectQuery(DeclDb::queryDeclIdentity(decls[1]), uint64_t{1});
+            expectQuery(queryDeclRef(decls[0]), uint64_t{1});
+            expectQuery(queryDeclRef(decls[1]), uint64_t{1});
         }
         else {
-            expectQuery(DeclDb::queryType(context->getCanonicalTagType(decls[0])), uint64_t{1});
+            expectQuery(queryTypeRef(*context, context->getCanonicalTagType(decls[0])), uint64_t{1});
         }
         EXPECT_TRUE(this->outputFiles().empty());
         DeclDb::serializeIfNeeded(decls[2]);
@@ -367,12 +474,12 @@ namespace {
         const auto id = std::is_same_v<TypeParam, clang::FunctionDecl> ? functionId("::Target")
                        : std::is_same_v<TypeParam, clang::VarDecl>   ? variableId("::Target")
                                                                     : enumId("Target");
-        expectQuery(DeclDb::queryDeclIdentity(decls[2]), id);
+        expectQuery(queryDeclRef(decls[2]), id);
         if constexpr (!std::is_base_of_v<clang::TagDecl, TypeParam>) {
-            expectQuery(DeclDb::queryDeclIdentity(decls[0]), id);
+            expectQuery(queryDeclRef(decls[0]), id);
         }
         else {
-            expectQuery(DeclDb::queryType(context->getCanonicalTagType(decls[0])), id);
+            expectQuery(queryTypeRef(*context, context->getCanonicalTagType(decls[0])), id);
         }
         EXPECT_EQ(DeclDb::queryDecl(id), decls[2]);
         const auto files = this->outputFiles();
@@ -411,14 +518,14 @@ namespace {
             DeclDb::serializeIfNeeded(functions[i]);
             // Clang already knows the definition, but traversal has only reached its prototypes.
             for (const auto* function : functions)
-                expectQuery(DeclDb::queryDeclIdentity(function), uint64_t{i});
+                expectQuery(queryDeclRef(function), uint64_t{i});
         }
         EXPECT_TRUE(outputFiles().empty());
         DeclDb::serializeIfNeeded(functions[2]);
         DeclDb::serializeIfNeeded(functions[3]);
         const auto id = functionId("::fn", "(@0,@1)<typename,typename><> -> void");
         for (const auto* function : functions)
-            expectQuery(DeclDb::queryDeclIdentity(function), id);
+            expectQuery(queryDeclRef(function), id);
         EXPECT_EQ(DeclDb::queryDecl(id), functions[2]);
         DeclDb::serializeForwardDeclarations();
         auto expected = forwardList(R"pb(
@@ -450,7 +557,7 @@ namespace {
         const std::vector<Hash> ids{variableId("::ordinary"), variableId("::local"), variableId("::value-@0<typename><>")};
         for (std::size_t i = 0; i < variables.size(); ++i) {
             const auto id = ids[i / 2];
-            expectQuery(DeclDb::queryDeclIdentity(variables[i]), id);
+            expectQuery(queryDeclRef(variables[i]), id);
             EXPECT_EQ(DeclDb::queryDecl(id), variables[i - i % 2]);
         }
         EXPECT_EQ(outputFiles().size(), 3u);
@@ -485,7 +592,7 @@ namespace {
         expectProto(definition.metadata(), metadata("::value", id, 1));
         expectVersioned(definition.default_value(), "7");
         expectVersioned(definition.storage_class(), ParserTypes::VAR_STORAGE_CLASS_EXTERN);
-        expectQuery(DeclDb::queryDeclIdentity(variables[3]), variableId("::zero_initialized"));
+        expectQuery(queryDeclRef(variables[3]), variableId("::zero_initialized"));
         DeclDb::serializeForwardDeclarations();
         auto expected = forwardList(R"pb(forward_declarations { occurrence_indices: [0, 2] })pb");
         id.putProtoHash(expected.mutable_forward_declarations(0)->mutable_type_id());
@@ -505,8 +612,8 @@ namespace {
         ASSERT_EQ(variables.size(), 1u);
         DeclDb::serializeIfNeeded(records[0]);
         DeclDb::serializeIfNeeded(enums[0]);
-        expectQuery(DeclDb::queryDeclIdentity(records[0]), false);
-        expectQuery(DeclDb::queryDeclIdentity(enums[0]), false);
+        expectQuery(queryDeclRef(records[0]), false);
+        expectQuery(queryDeclRef(enums[0]), false);
         EXPECT_TRUE(outputFiles().empty());
         DeclDb::serializeIfNeeded(functions[0]);
         DeclDb::serializeIfNeeded(variables[0]);
@@ -555,12 +662,12 @@ namespace {
             DeclDb::serializeIfNeeded(functions[0]);
             DeclDb::serializeIfNeeded(variables[0]);
             for (const clang::Decl* decl : std::vector<clang::Decl*>{records[0], enums[0], functions[0], variables[0]})
-                expectQuery(DeclDb::queryDeclIdentity(decl), llvm::StringRef{"library.hpp"});
+                expectQuery(queryDeclRef(decl), llvm::StringRef{"library.hpp"});
             const auto type = context->getCanonicalTagType(records[0]);
             DeclDb::addForwardDeclaration(records[0]);
-            expectQuery(DeclDb::queryType(type), llvm::StringRef{"library.hpp"});
+            expectQuery(queryTypeRef(*context, type), llvm::StringRef{"library.hpp"});
             DeclDb::addDeclIdentity(records[0], identity(13, 17));
-            expectQuery(DeclDb::queryType(type), identity(13, 17));
+            expectQuery(queryTypeRef(*context, type), identity(13, 17));
         }
         EXPECT_TRUE(outputFiles().empty());
     }
@@ -632,10 +739,10 @@ namespace {
         ASSERT_EQ(outputFiles().size(), 9u); // Four records, one enum, one variable, and three source directories.
 
         const auto read = [](const clang::Decl* decl, std::string_view extension, auto& message) {
-            const auto identity = DeclDb::queryDeclIdentity(decl);
-            ASSERT_TRUE(std::holds_alternative<Hash>(identity));
+            const auto identity = queryDeclRef(decl);
+            ASSERT_TRUE(identity.has_decl_id());
             ParserTypes::DeclarationMetadata metadata;
-            std::get<Hash>(identity).putProtoHash(metadata.mutable_decl_id());
+            *metadata.mutable_decl_id() = identity.decl_id();
             std::ifstream input{outputPath(metadata, extension), std::ios::binary};
             ASSERT_TRUE(message.ParseFromIstream(&input));
         };
@@ -701,7 +808,7 @@ namespace {
                     DeclDb::serializeIfNeeded(variable);
                     ++checked;
                 }
-                expectQuery(DeclDb::queryDeclIdentity(decl), false);
+                expectQuery(queryDeclRef(decl), false);
             }
         };
         skip(owners[0]);
@@ -721,7 +828,7 @@ namespace {
         ASSERT_EQ(functions[0]->getLexicalDeclContext(), owners[0]);
         ASSERT_EQ(functions[0]->getDeclContext(), context->getTranslationUnitDecl());
         DeclDb::serializeIfNeeded(functions[0]);
-        expectQuery(DeclDb::queryDeclIdentity(functions[0]), functionId("::external"));
+        expectQuery(queryDeclRef(functions[0]), functionId("::external"));
         const auto files = outputFiles();
         ASSERT_EQ(files.size(), 1u);
         ParserTypes::TLFreeFunctionDeclaration function;
@@ -765,7 +872,7 @@ namespace {
         DeclDb::serializeIfNeeded(function);
         DeclDb::serializeIfNeeded(variable);
         for (const auto* decl : std::vector<clang::Decl*>{record, enumeration, function, variable})
-            expectQuery(DeclDb::queryDeclIdentity(decl), false);
+            expectQuery(queryDeclRef(decl), false);
         EXPECT_TRUE(outputFiles().empty());
         EXPECT_EQ(UEMeta::allocateDeclOccurrence(), 0u);
     }
@@ -788,26 +895,26 @@ namespace {
         ASSERT_EQ(variables.size(), 4u);
         ASSERT_EQ(templates.size(), 1u);
         clang::QualType unwrapped;
-        expectQuery(DeclDb::queryType(variables[0]->getType(), &unwrapped), false);
+        expectQuery(queryTypeRef(*context, variables[0]->getType(), &unwrapped), false);
         EXPECT_TRUE(context->hasSameType(unwrapped, context->getCanonicalTagType(records[0]).withConst()));
         DeclDb::addForwardDeclaration(records[0]);
-        expectQuery(DeclDb::queryType(variables[0]->getType()), uint64_t{0});
+        expectQuery(queryTypeRef(*context, variables[0]->getType()), uint64_t{0});
         DeclDb::addDeclIdentity(records[0], identity(11, 12));
-        expectQuery(DeclDb::queryType(variables[0]->getType()), identity(11, 12));
-        expectQuery(DeclDb::queryType(variables[1]->getType(), &unwrapped), true);
+        expectQuery(queryTypeRef(*context, variables[0]->getType()), identity(11, 12));
+        expectQuery(queryTypeRef(*context, variables[1]->getType(), &unwrapped), true);
         EXPECT_EQ(unwrapped, context->IntTy);
-        expectQuery(DeclDb::queryType(variables[2]->getType(), &unwrapped), false);
+        expectQuery(queryTypeRef(*context, variables[2]->getType(), &unwrapped), false);
         EXPECT_TRUE(unwrapped->isFunctionType());
-        expectQuery(DeclDb::queryType(variables[3]->getType(), &unwrapped), false);
+        expectQuery(queryTypeRef(*context, variables[3]->getType(), &unwrapped), false);
         EXPECT_TRUE(unwrapped->isMemberPointerType());
         const auto fields = declarations<clang::FieldDecl>(templates[0]->getTemplatedDecl());
         ASSERT_EQ(fields.size(), 2u);
         for (auto* field : fields)
-            expectQuery(DeclDb::queryType(field->getType()), true);
+            expectQuery(queryTypeRef(*context, field->getType()), true);
         const auto dependent_type = context->getCanonicalTagType(templates[0]->getTemplatedDecl());
-        expectQuery(DeclDb::queryType(dependent_type), true);
+        expectQuery(queryTypeRef(*context, dependent_type), true);
         DeclDb::addDeclIdentity(templates[0]->getTemplatedDecl(), identity(21, 22));
-        expectQuery(DeclDb::queryType(dependent_type), identity(21, 22));
+        expectQuery(queryTypeRef(*context, dependent_type), identity(21, 22));
         EXPECT_TRUE(outputFiles().empty());
         EXPECT_EQ(UEMeta::allocateDeclOccurrence(), 1u);
     }
@@ -834,14 +941,15 @@ namespace {
         ASSERT_EQ(variables.size(), 5u);
         const std::vector<clang::CXXRecordDecl*> targets{templates[0]->getTemplatedDecl(), partials[0], variables[2]->getType()->getAsCXXRecordDecl(),
                                                          templates[0]->getTemplatedDecl(), templates[0]->getTemplatedDecl()};
+        uint64_t late_index = 0;
         for (std::size_t i : {0u, 1u, 3u, 4u}) {
             SCOPED_TRACE(variables[i]->getNameAsString());
             auto* generated = variables[i]->getType()->getAsCXXRecordDecl();
             ASSERT_NE(generated, nullptr);
             ASSERT_EQ(generated->getTemplateInstantiationPattern(), targets[i]);
             DeclDb::addDeclIdentity(generated, identity(100 + i, 200 + i));
-            // A generated identity cannot stand in for an unknown source pattern.
-            expectQuery(DeclDb::queryType(variables[i]->getType()), false);
+            // The late reference can resolve once the source pattern's identity is registered.
+            expectLateIndex(queryTypeRef(*context, variables[i]->getType()), late_index++);
         }
         const std::vector<Hash> ids{identity(1, 2), identity(3, 4), identity(5, 6), identity(1, 2), identity(1, 2)};
         for (std::size_t i = 0; i < 3; ++i)
@@ -849,30 +957,93 @@ namespace {
         for (std::size_t i = 0; i < variables.size(); ++i) {
             SCOPED_TRACE(variables[i]->getNameAsString());
             clang::QualType unwrapped;
-            expectQuery(DeclDb::queryType(variables[i]->getType(), &unwrapped), ids[i]);
+            expectQuery(queryTypeRef(*context, variables[i]->getType(), &unwrapped), ids[i]);
             EXPECT_EQ(unwrapped, variables[i]->getType().getCanonicalType());
         }
         EXPECT_TRUE(outputFiles().empty());
         EXPECT_EQ(UEMeta::allocateDeclOccurrence(), 0u);
     }
 
-    TEST_F(DeclDbTest, UninstantiatedSpecializationDoesNotGuessAPatternOrInstantiateIt) {
-        auto* context = parseCode("template<class T> struct Box {}; Box<int>* pending;");
+    TEST_F(DeclDbTest, LateTypesResolveToTheSelectedPrimaryOrPartialInQueueOrder) {
+        const ScopedSerializationFormat format(Format::Json);
+        auto* context = parseCode(R"cpp(
+            template<class T> struct Box {};
+            template<class T> struct Box<T*> {};
+            template<class T> struct Box<T**> {};
+            struct Holder {
+                static Box<int> primary;
+                static Box<int**> partial;
+                static Box<long*> already_selected;
+            };
+            static_assert(sizeof(Box<long*>) > 0);
+        )cpp");
         ASSERT_NE(context, nullptr);
-        const auto templates = declarations<clang::ClassTemplateDecl>(context->getTranslationUnitDecl());
-        const auto variables = declarations<clang::VarDecl>(context->getTranslationUnitDecl());
+        auto* tu = context->getTranslationUnitDecl();
+        const auto templates = declarations<clang::ClassTemplateDecl>(tu);
+        const auto partials = declarations<clang::ClassTemplatePartialSpecializationDecl>(tu);
+        const auto holders = declarations<clang::CXXRecordDecl>(tu, "Holder");
         ASSERT_EQ(templates.size(), 1u);
-        ASSERT_EQ(variables.size(), 1u);
-        auto* generated = variables[0]->getType()->getPointeeType()->getAsCXXRecordDecl();
-        ASSERT_NE(generated, nullptr);
-        ASSERT_EQ(generated->getDefinition(), nullptr);
-        ASSERT_EQ(generated->getTemplateInstantiationPattern(), nullptr);
+        ASSERT_EQ(partials.size(), 2u);
+        ASSERT_EQ(holders.size(), 1u);
+        const auto members = declarations<clang::VarDecl>(holders[0]);
+        ASSERT_EQ(members.size(), 3u);
+        auto* sema = getLastSema();
+        ASSERT_NE(sema, nullptr);
+
         DeclDb::addDeclIdentity(templates[0]->getTemplatedDecl(), identity(1, 2));
-        DeclDb::addDeclIdentity(generated, identity(3, 4));
-        expectQuery(DeclDb::queryType(variables[0]->getType()), false);
-        EXPECT_EQ(generated->getDefinition(), nullptr);
-        EXPECT_TRUE(outputFiles().empty());
-        EXPECT_EQ(UEMeta::allocateDeclOccurrence(), 0u);
+        DeclDb::addDeclIdentity(partials[1], identity(5, 6));
+        for (std::size_t i = 0; i < members.size(); ++i) {
+            expectLateIndex(queryTypeRef(*context, members[i]->getType()), i);
+            auto* record = members[i]->getType()->getAsCXXRecordDecl();
+            ASSERT_NE(record, nullptr);
+            EXPECT_EQ(record->getTemplateInstantiationPattern(), i < 2 ? nullptr : partials[0]);
+        }
+
+        DeclDb::addDeclIdentity(partials[0], identity(3, 4));
+        DeclDb::serializeLateDeclarations(sema);
+        DeclDb::awaitPendingSerializations();
+        const auto late = readLateFile();
+        ASSERT_EQ(late.decl_ids_size(), 3);
+        expectId(late.decl_ids(0), identity(1, 2));
+        expectId(late.decl_ids(1), identity(5, 6));
+        expectId(late.decl_ids(2), identity(3, 4));
+
+        DeclDb::serializeLateDeclarations(sema);
+        DeclDb::awaitPendingSerializations();
+        EXPECT_EQ(readLateFile().decl_ids_size(), 0);
+    }
+
+    TEST_F(DeclDbTest, LateTypesKeepTheirSlotsWhenCompletionFails) {
+        const ScopedSerializationFormat format(Format::Binary);
+        auto* context = parseCode(R"cpp(
+            template<class T> struct Invalid { static_assert(sizeof(T) == 0); };
+            template<class T> struct Undefined;
+            extern Undefined<int> undefined;
+            extern Invalid<int> invalid;
+        )cpp");
+        ASSERT_NE(context, nullptr);
+        auto* sema = getLastSema();
+        ASSERT_NE(sema, nullptr);
+
+        auto* tu = context->getTranslationUnitDecl();
+        const auto templates = declarations<clang::ClassTemplateDecl>(tu);
+        const auto variables = declarations<clang::VarDecl>(tu);
+        ASSERT_EQ(templates.size(), 2u);
+        ASSERT_EQ(variables.size(), 2u);
+        expectLateIndex(queryTypeRef(*context, variables[1]->getType()), 0);
+        DeclDb::reset();
+        DeclDb::addDeclIdentity(templates[0]->getTemplatedDecl(), identity(1, 2));
+
+        expectLateIndex(queryTypeRef(*context, variables[0]->getType()), 0);
+        expectLateIndex(queryTypeRef(*context, variables[1]->getType()), 1);
+        DeclDb::serializeLateDeclarations(sema);
+        DeclDb::awaitPendingSerializations();
+        const auto late = readLateFile();
+        ASSERT_EQ(late.decl_ids_size(), 2);
+        expectId(late.decl_ids(0), Hash{});
+        expectId(late.decl_ids(1), identity(1, 2));
+        EXPECT_FALSE(context->getDiagnostics().hasErrorOccurred());
+        EXPECT_FALSE(context->getDiagnostics().getSuppressAllDiagnostics());
     }
 
     TEST_F(DeclDbTest, InstantiatedMemberEnumUsesItsSourceEnumsForwardOccurrenceAndIdentity) {
@@ -892,11 +1063,11 @@ namespace {
         ASSERT_NE(generated, nullptr);
         ASSERT_EQ(generated->getTemplateInstantiationPattern(), enums[0]);
         DeclDb::addDeclIdentity(generated, identity(101, 102));
-        expectQuery(DeclDb::queryType(type), false);
+        expectQuery(queryTypeRef(*context, type), false);
         DeclDb::addForwardDeclaration(enums[0]);
-        expectQuery(DeclDb::queryType(type), uint64_t{0});
+        expectQuery(queryTypeRef(*context, type), uint64_t{0});
         DeclDb::addDeclIdentity(enums[0], identity(1, 2));
-        expectQuery(DeclDb::queryType(type), identity(1, 2));
+        expectQuery(queryTypeRef(*context, type), identity(1, 2));
         EXPECT_TRUE(outputFiles().empty());
     }
 
@@ -955,7 +1126,7 @@ namespace {
         expectForwards(readForwardFile(), forwardList(R"pb(
             forward_declarations { type_id { a: 1 b: 2 } occurrence_indices: 0 }
         )pb"));
-        expectQuery(DeclDb::queryDeclIdentity(records[1]), uint64_t{2});
+        expectQuery(queryDeclRef(records[1]), uint64_t{2});
         DeclDb::addDeclIdentity(records[1], identity(3, 4));
         DeclDb::serializeForwardDeclarations();
         expectForwards(readForwardFile(), forwardList(R"pb(
